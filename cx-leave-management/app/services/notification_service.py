@@ -1,7 +1,8 @@
 import asyncio
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import logging
 import smtplib
+import time
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 from typing import Any, Dict, List, Optional
@@ -49,46 +50,56 @@ def _send_smtp_sync(
 
     is_configured = bool(smtp_host and smtp_user and smtp_password)
     if not is_configured:
-        # Development Mode / Unconfigured SMTP: log cleanly without breaking workflows
-        logger.info(f"[DEV EMAIL LOGGED - SMTP NOT CONFIGURED] To: {to_email} | Subject: '{subject}'\nContent:\n{body_text}\n---")
+        # Development Mode / Unconfigured SMTP: log metadata only (never log passwords or sensitive bodies)
+        logger.info("[DEV EMAIL - SMTP NOT CONFIGURED] To: %s | Subject: %s", to_email, subject)
         if raise_on_error:
             raise ValueError("Live SMTP is not configured. Set SMTP_HOST, SMTP_USER, and SMTP_PASSWORD in .env.")
         return False
 
-    try:
-        if settings.SMTP_USE_SSL or smtp_port == 465:
-            with smtplib.SMTP_SSL(smtp_host, smtp_port, timeout=15) as server:
-                server.login(smtp_user, smtp_password)
-                server.sendmail(from_email, [to_email], msg.as_string())
-        else:
-            with smtplib.SMTP(smtp_host, smtp_port, timeout=15) as server:
-                server.ehlo()
-                if settings.SMTP_USE_TLS:
-                    server.starttls()
-                    server.ehlo()
-                server.login(smtp_user, smtp_password)
-                server.sendmail(from_email, [to_email], msg.as_string())
+    max_attempts = max(1, int(settings.SMTP_MAX_RETRIES or 1))
+    retry_delay = max(0.2, float(settings.SMTP_RETRY_DELAY_SECONDS or 1.0))
 
-        logger.info(f"Live email delivered via {smtp_host}:{smtp_port} to {to_email}: {subject}")
-        return True
-    except smtplib.SMTPAuthenticationError as e:
-        logger.warning(f"Live SMTP authentication failed for {smtp_user} on {smtp_host}:{smtp_port}: {e}")
-        if raise_on_error:
-            raise RuntimeError(f"SMTP Authentication Failed ({e.smtp_code}): Check SMTP_USER and Gmail App Password.") from e
-        return False
-    except smtplib.SMTPServerDisconnected as e:
-        logger.warning(f"Live SMTP connection closed by {smtp_host}:{smtp_port} (often caused by rejected credentials / 535 BadCredentials): {e}")
-        if raise_on_error:
-            raise RuntimeError(
-                f"SMTP server {smtp_host}:{smtp_port} closed the connection ({e}). "
-                "For Gmail, this usually means 535 BadCredentials — verify SMTP_USER and generate a fresh 16-character App Password for that exact Google account."
-            ) from e
-        return False
-    except Exception as e:
-        logger.warning(f"Live SMTP dispatch to {to_email} failed: {e}")
-        if raise_on_error:
-            raise
-        return False
+    for attempt in range(1, max_attempts + 1):
+        try:
+            if settings.SMTP_USE_SSL or smtp_port == 465:
+                with smtplib.SMTP_SSL(smtp_host, smtp_port, timeout=15) as server:
+                    server.login(smtp_user, smtp_password)
+                    server.sendmail(from_email, [to_email], msg.as_string())
+            else:
+                with smtplib.SMTP(smtp_host, smtp_port, timeout=15) as server:
+                    server.ehlo()
+                    if settings.SMTP_USE_TLS:
+                        server.starttls()
+                        server.ehlo()
+                    server.login(smtp_user, smtp_password)
+                    server.sendmail(from_email, [to_email], msg.as_string())
+
+            logger.info("Live email delivered via %s:%s to %s: %s", smtp_host, smtp_port, to_email, subject)
+            return True
+        except smtplib.SMTPAuthenticationError as e:
+            logger.warning("Live SMTP authentication failed for %s on %s:%s", smtp_user, smtp_host, smtp_port)
+            if raise_on_error:
+                raise RuntimeError(f"SMTP Authentication Failed ({e.smtp_code}): Check SMTP_USER and SMTP_PASSWORD.") from e
+            return False
+        except smtplib.SMTPServerDisconnected as e:
+            logger.warning("Live SMTP connection closed by %s:%s (attempt %s/%s)", smtp_host, smtp_port, attempt, max_attempts)
+            if attempt >= max_attempts:
+                if raise_on_error:
+                    raise RuntimeError(
+                        f"SMTP server {smtp_host}:{smtp_port} closed the connection ({e}). "
+                        "Verify SMTP_USER and SMTP_PASSWORD."
+                    ) from e
+                return False
+        except Exception as e:
+            logger.warning("Live SMTP dispatch to %s failed (attempt %s/%s): %s", to_email, attempt, max_attempts, type(e).__name__)
+            if attempt >= max_attempts:
+                if raise_on_error:
+                    raise
+                return False
+
+        time.sleep(retry_delay * attempt)
+
+    return False
 
 
 async def send_email_async(to_email: str, subject: str, body_text: str, body_html: Optional[str] = None) -> bool:
@@ -400,24 +411,35 @@ View Live Forecast in Portal:
 HBM Workforce Planning & Predictive Operations
 """
 
+    notified_count = 0
+    dedup_cutoff = datetime.now(timezone.utc) - timedelta(days=6)
     for admin in admins:
+        recent_stmt = select(Notification.id).where(
+            Notification.user_id == admin.id,
+            Notification.notification_type == "SHORTAGE_FORECAST_DIGEST",
+            Notification.created_at >= dedup_cutoff,
+        ).limit(1)
+        if (await db.execute(recent_stmt)).scalar_one_or_none():
+            continue
+
         email_delivered = await send_email_async(admin.email, subject, body_text)
         await create_in_app_notification(
             db=db,
             user_id=admin.id,
-            title=f"30-Day Staffing Shortage Alert",
+            title="30-Day Staffing Shortage Alert",
             message=f"Predictive engine detected {forecast['total_shortages_count']} prospective shortage dates across CX teams.",
             notification_type="SHORTAGE_FORECAST_DIGEST",
             link_url="/leave-management",
             email_recipient=admin.email,
             email_sent=email_delivered
         )
+        notified_count += 1
 
-    logger.info(f"Dispatched 30-day forecast shortage alert to {len(admins)} HR Administrators.")
+    logger.info("Dispatched 30-day forecast shortage alert to %s HR Administrator(s).", notified_count)
     return {
         "status": "SHORTAGES_DETECTED",
         "total_shortages": forecast["total_shortages_count"],
-        "notified_admins_count": len(admins),
+        "notified_admins_count": notified_count,
         "forecast": forecast
     }
 
@@ -425,19 +447,28 @@ HBM Workforce Planning & Predictive Operations
 async def start_forecast_digest_worker() -> None:
     """
     Background worker that checks weekly (every 7 days) and dispatches the
-    30-day prospective staffing shortage digest to HR Administrators.
+    30-day prospective staffing shortage digest to HR Administrators with
+    PostgreSQL advisory lock + persistent cooldown coordination.
     """
     from app.core.database import AsyncSessionLocal
+    from app.services.job_lock_service import run_coordinated_job
+
     weekly_interval_seconds = 7 * 24 * 60 * 60
-    # Wait briefly on startup before first check so DB tables/migrations settle
+    min_cooldown_seconds = 6 * 24 * 60 * 60
     await asyncio.sleep(15)
     while True:
         try:
             async with AsyncSessionLocal() as db:
-                await send_forecast_shortage_digest_to_hr(db, days=30)
-                await db.commit()
+                await run_coordinated_job(
+                    db=db,
+                    job_name="weekly_forecast_digest",
+                    advisory_lock_id=91002,
+                    min_interval_seconds=min_cooldown_seconds,
+                    runner=lambda session: send_forecast_shortage_digest_to_hr(session, days=30),
+                )
         except asyncio.CancelledError:
+            logger.info("Forecast digest worker shutting down cleanly.")
             break
         except Exception as e:
-            logger.error(f"Error in weekly 30-day forecast digest worker: {e}")
+            logger.error("Error in weekly 30-day forecast digest worker: %s", e)
         await asyncio.sleep(weekly_interval_seconds)

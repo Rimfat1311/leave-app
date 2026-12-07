@@ -5,6 +5,7 @@ from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 from app.api.deps import get_current_user, require_roles
+from app.core.config import settings
 from app.core.database import get_db
 from app.core.security import get_password_hash
 from app.models.enums import UserRole
@@ -63,6 +64,7 @@ async def create_employee(
         email=payload.email,
         password_hash=get_password_hash(payload.password),
         role=payload.role,
+        must_change_password=not settings.is_testing,
         external_user_id=payload.external_user_id
     )
     db.add(new_user)
@@ -285,11 +287,11 @@ async def delete_employee(
     team_id_str = str(emp.team_id) if emp.team_id else None
 
     doc_paths_res = await db.execute(
-        select(LeaveDocument.file_path)
+        select(LeaveDocument.storage_backend, LeaveDocument.storage_key, LeaveDocument.file_path)
         .join(LeaveApplication, LeaveDocument.application_id == LeaveApplication.id)
         .where(LeaveApplication.employee_id == emp_id)
     )
-    doc_paths = [row[0] for row in doc_paths_res.fetchall() if row[0]]
+    doc_records = doc_paths_res.fetchall()
 
     # Clear foreign key references safely without triggering async lazy-loads
     await db.execute(update(Employee).where(Employee.supervisor_id == emp_id).values(supervisor_id=None))
@@ -350,13 +352,10 @@ async def delete_employee(
     )
     await db.commit()
 
-    # Best-effort removal of orphaned physical document files
-    for path in doc_paths:
-        try:
-            if os.path.isfile(path):
-                os.remove(path)
-        except OSError:
-            pass
+    # Best-effort removal of orphaned physical/object-store document files
+    from app.services.storage_service import delete_stored_document
+    for storage_backend, storage_key, path in doc_records:
+        await delete_stored_document(storage_backend, storage_key, path)
 
     return {"message": f"Permanently deleted employee {full_name} ({emp_code})."}
 

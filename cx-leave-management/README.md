@@ -85,11 +85,13 @@ docker compose exec api python seed.py
 
 ---
 
-## 🔑 Default Credentials (After Seeding)
+## 🔑 Administrator Provisioning
 
-| Account | Email | Password | Role |
-| :--- | :--- | :--- | :--- |
-| **System Admin** | `admin@cxsystem.com` | `AdminPass123!` | `ADMIN` |
+- **Local Development:** `python seed.py` seeds local demo data and dev accounts when `ENVIRONMENT=development`.
+- **Production:** Run `alembic upgrade head`, `python seed.py --reference-only`, and provision your HR Administrator securely via:
+  ```bash
+  python provision_admin.py --email hr.admin@yourcompany.com --first-name HR --last-name Admin --code ADM-001
+  ```
 
 ---
 

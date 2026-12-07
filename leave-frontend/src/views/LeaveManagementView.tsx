@@ -98,7 +98,7 @@ export const LeaveManagementView: React.FC<LeaveManagementViewProps> = ({
   const [employees, setEmployees] = useState<Employee[]>([]);
   const [isNewEmpModal, setIsNewEmpModal] = useState<boolean>(false);
   const [empEmail, setEmpEmail] = useState<string>('');
-  const [empPass, setEmpPass] = useState<string>('Password123!');
+  const [empPass, setEmpPass] = useState<string>('');
   const [empFirst, setEmpFirst] = useState<string>('');
   const [empLast, setEmpLast] = useState<string>('');
   const [empCode, setEmpCode] = useState<string>('');
@@ -453,6 +453,7 @@ export const LeaveManagementView: React.FC<LeaveManagementViewProps> = ({
       });
       setIsNewEmpModal(false);
       setEmpEmail('');
+      setEmpPass('');
       setEmpFirst('');
       setEmpLast('');
       setEmpCode('');
@@ -1961,8 +1962,10 @@ export const LeaveManagementView: React.FC<LeaveManagementViewProps> = ({
                   <input
                     type="password"
                     required
+                    minLength={8}
                     value={empPass}
                     onChange={(e) => setEmpPass(e.target.value)}
+                    placeholder="Strong temporary password (min 10 chars in production)"
                     className="w-full mt-1 rounded-xl border border-slate-200 bg-slate-50 p-2"
                   />
                 </div>

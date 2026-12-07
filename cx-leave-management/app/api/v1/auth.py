@@ -1,4 +1,4 @@
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.security import OAuth2PasswordRequestForm
@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.deps import get_current_user
 from app.core.config import settings
 from app.core.database import get_db
+from app.core.rate_limit import enforce_auth_rate_limit
 from app.core.security import (
     create_access_token,
     create_refresh_token,
@@ -26,7 +27,7 @@ from app.services.audit_service import log_audit_event
 router = APIRouter(prefix="/auth", tags=["Authentication"])
 
 
-@router.post("/login", response_model=TokenResponse)
+@router.post("/login", response_model=TokenResponse, dependencies=[Depends(enforce_auth_rate_limit)])
 async def login(
     form_data: OAuth2PasswordRequestForm = Depends(),
     db: AsyncSession = Depends(get_db)
@@ -55,11 +56,12 @@ async def login(
     return TokenResponse(
         access_token=access_token,
         refresh_token=refresh_token,
-        role=user.role
+        role=user.role,
+        must_change_password=bool(user.must_change_password),
     )
 
 
-@router.post("/refresh-token", response_model=TokenResponse)
+@router.post("/refresh-token", response_model=TokenResponse, dependencies=[Depends(enforce_auth_rate_limit)])
 async def refresh_token(payload: RefreshTokenRequest, db: AsyncSession = Depends(get_db)):
     credentials_exception = HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
@@ -90,7 +92,8 @@ async def refresh_token(payload: RefreshTokenRequest, db: AsyncSession = Depends
     return TokenResponse(
         access_token=new_access_token,
         refresh_token=new_refresh_token,
-        role=user.role
+        role=user.role,
+        must_change_password=bool(user.must_change_password),
     )
 
 
@@ -101,6 +104,7 @@ async def get_me(current_user: User = Depends(get_current_user)):
         email=current_user.email,
         role=current_user.role,
         is_active=current_user.is_active,
+        must_change_password=bool(current_user.must_change_password),
         employee_id=current_user.employee.id if current_user.employee else None
     )
 
@@ -123,6 +127,8 @@ async def change_password(
         )
 
     current_user.password_hash = get_password_hash(payload.new_password)
+    current_user.must_change_password = False
+    current_user.password_changed_at = datetime.now(timezone.utc)
     await log_audit_event(
         db,
         current_user.id,

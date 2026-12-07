@@ -1,9 +1,46 @@
 from datetime import datetime, timedelta, timezone
+import re
 from jose import jwt
 from passlib.context import CryptContext
 from app.core.config import settings
 
 pwd_context = CryptContext(schemes=["argon2"], deprecated="auto")
+
+_FORBIDDEN_WEAK_PASSWORDS = {
+    "adminpass123!",
+    "password123!",
+    "password",
+    "12345678",
+    "changeme123!",
+}
+
+
+def validate_password_strength(password: str, strict: bool | None = None) -> str:
+    """
+    Validates password strength.
+    In production (or when strict=True), enforces >=10 chars with upper, lower, digit, and symbol
+    and rejects known default/demo passwords.
+    """
+    if not password or len(password) < 8:
+        raise ValueError("Password must be at least 8 characters long.")
+
+    enforce_strict = settings.is_production if strict is None else strict
+    if not enforce_strict:
+        return password
+
+    if len(password) < 10:
+        raise ValueError("Production password must be at least 10 characters long.")
+    if password.strip().lower() in _FORBIDDEN_WEAK_PASSWORDS:
+        raise ValueError("Default or commonly known passwords are not allowed.")
+    if not re.search(r"[A-Z]", password):
+        raise ValueError("Password must include at least one uppercase letter.")
+    if not re.search(r"[a-z]", password):
+        raise ValueError("Password must include at least one lowercase letter.")
+    if not re.search(r"\d", password):
+        raise ValueError("Password must include at least one number.")
+    if not re.search(r"[^A-Za-z0-9]", password):
+        raise ValueError("Password must include at least one special character.")
+    return password
 
 
 def verify_password(plain_password: str, hashed_password: str) -> bool:

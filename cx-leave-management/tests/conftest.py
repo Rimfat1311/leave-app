@@ -12,9 +12,12 @@ _TEST_UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 
 # Override environment BEFORE importing app.core.config / app.core.database
 # so pytest never touches production/dev leave_app.db, uploads/, or Gmail SMTP.
+os.environ["ENVIRONMENT"] = "testing"
+os.environ["STORAGE_BACKEND"] = "local"
 os.environ["DATABASE_URL"] = f"sqlite+aiosqlite:///{_TEST_DB_PATH.as_posix()}"
 os.environ["UPLOAD_DIR"] = str(_TEST_UPLOAD_DIR)
 os.environ["EMAIL_NOTIFICATIONS_ENABLED"] = "false"
+os.environ["ENABLE_BACKGROUND_WORKERS"] = "false"
 
 from app.core.database import engine  # noqa: E402
 from seed import seed  # noqa: E402

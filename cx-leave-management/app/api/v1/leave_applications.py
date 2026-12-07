@@ -1,15 +1,12 @@
-import os
 import re
-import uuid
+import re
 from uuid import UUID
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
-from fastapi.responses import FileResponse
+from fastapi import APIRouter, Depends, File, HTTPException, Response, UploadFile, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 from decimal import Decimal
 from app.api.deps import get_current_employee, get_current_user
-from app.core.config import settings
 from app.core.database import for_update, get_db
 from app.models.enums import ApplicationStatus, TransactionType, UserRole
 from app.models.models import (
@@ -26,6 +23,11 @@ from app.schemas.leave import (
 )
 from app.services.audit_service import log_audit_event
 from app.services.leave_service import calculate_working_days, submit_leave_application
+from app.services.storage_service import (
+    load_document_bytes,
+    read_and_validate_upload,
+    save_document_bytes,
+)
 
 router = APIRouter(prefix="/leave-applications", tags=["Leave Applications"])
 
@@ -112,10 +114,6 @@ async def get_application_by_id(
     return app
 
 
-ALLOWED_UPLOAD_EXTENSIONS = {".pdf", ".png", ".jpg", ".jpeg", ".doc", ".docx"}
-MAX_UPLOAD_BYTES = 10 * 1024 * 1024  # 10 MB
-
-
 @router.post("/{application_id}/upload-document")
 async def upload_document(
     application_id: UUID,
@@ -127,34 +125,25 @@ async def upload_document(
     if not app or app.employee_id != employee.id:
         raise HTTPException(status_code=404, detail="Leave application not found")
 
-    raw_name = os.path.basename(file.filename or "document")
-    safe_name = re.sub(r"[^A-Za-z0-9._-]", "_", raw_name)
-    _, ext = os.path.splitext(safe_name)
-    if ext.lower() not in ALLOWED_UPLOAD_EXTENSIONS:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Unsupported file type '{ext}'. Allowed: {', '.join(sorted(ALLOWED_UPLOAD_EXTENSIONS))}"
-        )
-
-    content = await file.read()
-    if len(content) > MAX_UPLOAD_BYTES:
-        raise HTTPException(status_code=400, detail="File exceeds maximum allowed size of 10MB")
-
-    filename = f"{application_id}_{uuid.uuid4().hex[:8]}_{safe_name}"
-    file_path = os.path.join(settings.UPLOAD_DIR, filename)
-
-    with open(file_path, "wb") as buffer:
-        buffer.write(content)
-
+    raw_name, safe_name, content = await read_and_validate_upload(file)
+    mime_type = file.content_type or "application/octet-stream"
+    stored_filename, storage_backend, storage_key, file_path = await save_document_bytes(
+        application_id=application_id,
+        safe_name=safe_name,
+        content=content,
+        mime_type=mime_type,
+    )
     file_size = len(content)
 
     doc = LeaveDocument(
         application_id=app.id,
         original_name=raw_name,
-        stored_filename=filename,
+        stored_filename=stored_filename,
         file_path=file_path,
+        storage_backend=storage_backend,
+        storage_key=storage_key,
         file_size=file_size,
-        mime_type=file.content_type or "application/octet-stream"
+        mime_type=mime_type,
     )
     db.add(doc)
     await db.commit()
@@ -225,13 +214,15 @@ async def download_application_document(
     if not (is_owner or is_admin or is_supervisor):
         raise HTTPException(status_code=403, detail="Access denied")
 
-    if not os.path.isfile(doc.file_path):
-        raise HTTPException(status_code=404, detail="Stored file not found on disk")
-
-    return FileResponse(
-        path=doc.file_path,
-        filename=doc.original_name,
+    content = await load_document_bytes(doc)
+    safe_download_name = re.sub(r'[\r\n"]', "", doc.original_name or "document")
+    return Response(
+        content=content,
         media_type=doc.mime_type or "application/octet-stream",
+        headers={
+            "Content-Disposition": f'attachment; filename="{safe_download_name}"',
+            "X-Content-Type-Options": "nosniff",
+        },
     )
 
 

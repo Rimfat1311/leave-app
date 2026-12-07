@@ -25,6 +25,8 @@ class User(Base):
     password_hash = Column(String(255), nullable=False)
     role = Column(SAEnum(UserRole, name="user_role_enum"), nullable=False, default=UserRole.CALL_CENTER)
     is_active = Column(Boolean, default=True, nullable=False)
+    must_change_password = Column(Boolean, default=False, nullable=False)
+    password_changed_at = Column(DateTime(timezone=True), nullable=True)
     external_user_id = Column(String(100), unique=True, nullable=True, index=True)
     created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
     updated_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
@@ -194,6 +196,8 @@ class LeaveDocument(Base):
     original_name = Column(String(255), nullable=False)
     stored_filename = Column(String(255), nullable=False)
     file_path = Column(String(500), nullable=False)
+    storage_backend = Column(String(30), default="local", nullable=False)
+    storage_key = Column(String(500), nullable=True)
     file_size = Column(Integer, nullable=False)
     mime_type = Column(String(100), nullable=False)
     uploaded_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
@@ -254,4 +258,14 @@ class Notification(Base):
     created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), index=True)
 
     user = relationship("User", backref="notifications")
+
+
+class BackgroundJobRun(Base):
+    __tablename__ = "background_job_runs"
+
+    job_name = Column(String(100), primary_key=True)
+    last_run_at = Column(DateTime(timezone=True), nullable=True)
+    status = Column(String(30), nullable=False, default="IDLE")
+    last_summary = Column(Text, nullable=True)
+    updated_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
 

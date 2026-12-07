@@ -5,7 +5,7 @@ services:
     restart: always
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-cx_user}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-replace_with_strong_password}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env}
       POSTGRES_DB: ${POSTGRES_DB:-cx_leave_db}
     ports:
       - "5432:5432"
@@ -31,7 +31,7 @@ services:
     env_file:
       - .env
     environment:
-      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-cx_user}:${POSTGRES_PASSWORD:-replace_with_strong_password}@db:5432/${POSTGRES_DB:-cx_leave_db}
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-cx_user}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env}@db:5432/${POSTGRES_DB:-cx_leave_db}
       UPLOAD_DIR: uploads
 
   frontend:

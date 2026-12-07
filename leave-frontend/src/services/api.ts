@@ -18,8 +18,15 @@ import type {
   UserRole,
 } from '../types';
 
+const configuredBaseUrl = (import.meta.env.VITE_API_BASE_URL || '').trim().replace(/\/+$/, '');
 const API_BASE_URL =
-  import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000/api/v1';
+  configuredBaseUrl || (import.meta.env.DEV ? 'http://localhost:8000/api/v1' : '');
+
+if (!API_BASE_URL && import.meta.env.PROD) {
+  console.error(
+    'VITE_API_BASE_URL is not configured for production. Set it in your Vercel environment variables.'
+  );
+}
 
 export const extractErrorMessage = (err: any, fallback: string): string => {
   const detail = err?.response?.data?.detail;
@@ -40,6 +47,11 @@ export const apiClient = axios.create({
 });
 
 apiClient.interceptors.request.use((config) => {
+  if (!API_BASE_URL && import.meta.env.PROD) {
+    return Promise.reject(
+      new Error('VITE_API_BASE_URL is not configured for production deployment.')
+    );
+  }
   const token = localStorage.getItem('cx_leave_token');
   if (token) {
     config.headers.Authorization = `Bearer ${token}`;

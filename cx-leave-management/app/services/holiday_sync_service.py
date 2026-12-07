@@ -472,14 +472,28 @@ async def run_comprehensive_holiday_sync(
 
 async def start_holiday_background_worker():
     """
-    Continuous background loop that performs scheduled synchronization at configured intervals.
+    Continuous background loop that performs scheduled synchronization at configured intervals
+    with PostgreSQL advisory lock + persistent cooldown coordination.
     """
-    logger.info(f"Starting Holiday Background Worker (Interval: {settings.HOLIDAY_SYNC_INTERVAL_MINUTES} minutes)")
+    from app.services.job_lock_service import run_coordinated_job
+
+    interval_seconds = max(60, int(settings.HOLIDAY_SYNC_INTERVAL_MINUTES) * 60)
+    min_cooldown = max(30, interval_seconds - 30)
+    logger.info("Starting Holiday Background Worker (Interval: %s minutes)", settings.HOLIDAY_SYNC_INTERVAL_MINUTES)
     while True:
         try:
             async with async_session_maker() as db:
-                await run_comprehensive_holiday_sync(db)
+                await run_coordinated_job(
+                    db=db,
+                    job_name="holiday_sync",
+                    advisory_lock_id=91001,
+                    min_interval_seconds=min_cooldown,
+                    runner=lambda session: run_comprehensive_holiday_sync(session),
+                )
+        except asyncio.CancelledError:
+            logger.info("Holiday background worker shutting down cleanly.")
+            break
         except Exception as e:
-            logger.error(f"Background holiday sync worker encountered an error: {e}")
-        
-        await asyncio.sleep(settings.HOLIDAY_SYNC_INTERVAL_MINUTES * 60)
+            logger.error("Background holiday sync worker encountered an error: %s", e)
+
+        await asyncio.sleep(interval_seconds)
