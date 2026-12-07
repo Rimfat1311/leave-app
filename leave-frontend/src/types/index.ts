@@ -1,0 +1,246 @@
+export type UserRole = 'CALL_CENTER' | 'SUPERVISOR' | 'ADMIN';
+
+export type ApplicationStatus =
+  | 'DRAFT'
+  | 'SUBMITTED'
+  | 'SUPERVISOR_APPROVED'
+  | 'ADMIN_APPROVED'
+  | 'REJECTED'
+  | 'CANCELLED'
+  | 'WITHDRAWN';
+
+export type ApprovalStage = 'SUPERVISOR' | 'ADMIN';
+export type ApprovalStatus = 'PENDING' | 'APPROVED' | 'REJECTED';
+
+export interface User {
+  id: string;
+  email: string;
+  role: UserRole;
+  is_active: boolean;
+  employee_id: string | null;
+}
+
+export interface Employee {
+  id: string;
+  user_id: string;
+  employee_code: string;
+  first_name: string;
+  last_name: string;
+  hire_date: string;
+  team_id: string | null;
+  supervisor_id: string | null;
+  email?: string | null;
+  role?: UserRole | null;
+  is_active?: boolean | null;
+}
+
+export interface ApplicationDocument {
+  id: string;
+  original_name: string;
+  file_size: number;
+  mime_type: string;
+  uploaded_at: string;
+}
+
+export interface LeaveType {
+  id: string;
+  code: string;
+  name: string;
+  description?: string;
+  is_paid: boolean;
+  annual_days: number;
+  requires_attachment: boolean;
+  requires_admin_final_approval: boolean;
+  is_active: boolean;
+}
+
+export interface LeaveBalance {
+  id: string;
+  leave_type_code: string;
+  leave_type_name: string;
+  year: number;
+  opening_balance: number;
+  accrued_days: number;
+  used_days: number;
+  pending_days: number;
+  carry_forward_days: number;
+  remaining_days: number;
+}
+
+export interface ApprovalDetail {
+  id: string;
+  stage: ApprovalStage;
+  status: ApprovalStatus;
+  approver_id: string;
+  comments: string | null;
+  actioned_at: string | null;
+}
+
+export interface LeaveApplication {
+  id: string;
+  application_number: string;
+  employee_id: string;
+  leave_type_id: string;
+  start_date: string;
+  end_date: string;
+  total_days: number;
+  reason: string;
+  status: ApplicationStatus;
+  rejection_reason: string | null;
+  is_capacity_override?: boolean;
+  capacity_override_reason?: string | null;
+  capacity_warning?: string | null;
+  created_at: string;
+  approvals: ApprovalDetail[];
+}
+
+export interface TeamMember {
+  id: string;
+  employee_code: string;
+  first_name: string;
+  last_name: string;
+}
+
+export interface Team {
+  id: string;
+  name: string;
+  code: string;
+  supervisor_id?: string | null;
+  max_concurrent_leave: number;
+  min_active_staff: number;
+  is_capacity_active: boolean;
+  capacity_effective_date?: string | null;
+  member_count: number;
+  members: TeamMember[];
+}
+
+export interface TeamCoverageSummary {
+  team_id: string;
+  team_name: string;
+  team_code: string;
+  max_concurrent_leave: number;
+  min_active_staff: number;
+  is_capacity_active: boolean;
+  capacity_effective_date?: string | null;
+  total_members: number;
+  on_leave_today: number;
+  available_today: number;
+  utilization_pct: number;
+  has_shortage_today: boolean;
+}
+
+export interface CapacityCheckResult {
+  has_conflict: boolean;
+  team_id: string | null;
+  team_name: string | null;
+  team_code: string | null;
+  max_concurrent_leave: number;
+  min_active_staff: number;
+  total_members: number;
+  exceeded_dates: string[];
+  max_absent_on_any_day: number;
+  warning_message: string | null;
+}
+
+export interface DailyBreachForecast {
+  date: string;
+  day_name: string;
+  total_members: number;
+  absent_count: number;
+  projected_active_staff: number;
+  max_concurrent_leave: number;
+  min_active_staff: number;
+  concurrent_breach: boolean;
+  duty_breach: boolean;
+  absent_employees: Array<{
+    employee_id: string;
+    employee_name: string;
+    status: string;
+    application_number: string;
+  }>;
+}
+
+export interface TeamCapacityForecast {
+  team_id: string;
+  team_name: string;
+  team_code: string;
+  total_members: number;
+  max_concurrent_leave: number;
+  min_active_staff: number;
+  is_capacity_active: boolean;
+  capacity_effective_date?: string | null;
+  total_breach_days: number;
+  max_absent_in_horizon: number;
+  daily_breaches: DailyBreachForecast[];
+}
+
+export interface CapacityForecastReport {
+  horizon_days: number;
+  start_date: string;
+  end_date: string;
+  total_working_days: number;
+  total_shortages_count: number;
+  has_shortages: boolean;
+  teams: TeamCapacityForecast[];
+}
+
+export interface PublicHoliday {
+  id: string;
+  name: string;
+  holiday_date: string;
+  is_recurring: boolean;
+  is_published?: boolean;
+  confirmation_status?: 'PREDICTED' | 'OFFICIALLY_CONFIRMED' | 'PENDING_VERIFICATION';
+  source_type?: 'GOVERNMENT_ANNOUNCEMENT' | 'EXTERNAL_API' | 'STATUTORY_LIBRARY' | 'MANUAL_ADMIN';
+  country_code?: string;
+  jurisdiction?: string;
+  source_details?: string | null;
+  official_announcement_url?: string | null;
+  detected_at?: string | null;
+  last_synced_at?: string | null;
+}
+
+export interface HolidaySyncStatus {
+  engine_status: string;
+  last_sync_time: string | null;
+  last_sync_status: string;
+  rolling_years_covered: string;
+  total_holidays_count: number;
+  statutory_count: number;
+  external_api_count: number;
+  government_announcements_count: number;
+  sync_errors: string[];
+}
+
+export interface LeaveUtilizationReport {
+  employee_code: string;
+  employee_name: string;
+  approved_days_taken: number;
+}
+
+export interface AuditLog {
+  id: string;
+  user_id: string | null;
+  actor_name?: string;
+  action: string;
+  action_label?: string;
+  entity_name: string;
+  entity_type_label?: string;
+  entity_id: string;
+  entity_label?: string;
+  summary?: string;
+  details: Record<string, any> | null;
+  created_at: string;
+}
+
+export interface NotificationItem {
+  id: string;
+  title: string;
+  message: string;
+  notification_type: string;
+  link_url?: string | null;
+  is_read: boolean;
+  email_sent: boolean;
+  email_recipient?: string | null;
+  created_at: string;
+}

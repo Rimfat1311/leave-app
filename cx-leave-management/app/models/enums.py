@@ -1,0 +1,53 @@
+import enum
+
+
+class UserRole(str, enum.Enum):
+    CALL_CENTER = "CALL_CENTER"
+    SUPERVISOR = "SUPERVISOR"
+    ADMIN = "ADMIN"
+
+
+class ApplicationStatus(str, enum.Enum):
+    DRAFT = "DRAFT"
+    SUBMITTED = "SUBMITTED"
+    SUPERVISOR_APPROVED = "SUPERVISOR_APPROVED"
+    ADMIN_APPROVED = "ADMIN_APPROVED"
+    REJECTED = "REJECTED"
+    CANCELLED = "CANCELLED"
+    WITHDRAWN = "WITHDRAWN"
+
+
+class ApprovalStage(str, enum.Enum):
+    SUPERVISOR = "SUPERVISOR"
+    ADMIN = "ADMIN"
+
+
+class ApprovalStatus(str, enum.Enum):
+    PENDING = "PENDING"
+    APPROVED = "APPROVED"
+    REJECTED = "REJECTED"
+
+
+class TransactionType(str, enum.Enum):
+    OPENING = "OPENING"
+    ACCRUAL = "ACCRUAL"
+    RESERVATION = "RESERVATION"
+    DEDUCTION = "DEDUCTION"
+    REVERSAL = "REVERSAL"
+    ADJUSTMENT = "ADJUSTMENT"
+    CARRY_FORWARD = "CARRY_FORWARD"
+
+
+class HolidayConfirmation(str, enum.Enum):
+    PREDICTED = "PREDICTED"
+    OFFICIALLY_CONFIRMED = "OFFICIALLY_CONFIRMED"
+    PENDING_VERIFICATION = "PENDING_VERIFICATION"
+
+
+class HolidaySourceType(str, enum.Enum):
+    GOVERNMENT_ANNOUNCEMENT = "GOVERNMENT_ANNOUNCEMENT"
+    EXTERNAL_API = "EXTERNAL_API"
+    STATUTORY_LIBRARY = "STATUTORY_LIBRARY"
+    MANUAL_ADMIN = "MANUAL_ADMIN"
+
+

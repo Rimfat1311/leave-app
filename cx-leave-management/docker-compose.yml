@@ -1,0 +1,51 @@
+services:
+  db:
+    image: postgres:16-alpine
+    container_name: cx_leave_db
+    restart: always
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-cx_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-replace_with_strong_password}
+      POSTGRES_DB: ${POSTGRES_DB:-cx_leave_db}
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-cx_user} -d ${POSTGRES_DB:-cx_leave_db}"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  api:
+    build: .
+    container_name: cx_leave_api
+    restart: always
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "8000:8000"
+    volumes:
+      - leave_uploads:/app/uploads
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-cx_user}:${POSTGRES_PASSWORD:-replace_with_strong_password}@db:5432/${POSTGRES_DB:-cx_leave_db}
+      UPLOAD_DIR: uploads
+
+  frontend:
+    build:
+      context: ../leave-frontend
+      args:
+        VITE_API_BASE_URL: /api/v1
+    container_name: cx_leave_web
+    restart: always
+    depends_on:
+      - api
+    ports:
+      - "80:80"
+
+volumes:
+  postgres_data:
+  leave_uploads:

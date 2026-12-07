@@ -1,0 +1,257 @@
+import uuid
+from datetime import date, datetime, timezone
+from sqlalchemy import (
+    Boolean, Column, Date, DateTime, Enum as SAEnum, ForeignKey,
+    Index, Integer, JSON, Numeric, String, Text, UniqueConstraint, Uuid
+)
+from sqlalchemy.dialects.postgresql import JSONB, UUID as PG_UUID
+from sqlalchemy.orm import relationship
+from app.core.database import Base
+from app.models.enums import (
+    ApplicationStatus, ApprovalStage, ApprovalStatus, TransactionType, UserRole,
+    HolidayConfirmation, HolidaySourceType
+)
+
+# Cross-database compatible GUID and JSON types (native on PostgreSQL, fallback on SQLite)
+GUID = Uuid().with_variant(PG_UUID(as_uuid=True), "postgresql")
+JsonType = JSON().with_variant(JSONB, "postgresql")
+
+
+class User(Base):
+    __tablename__ = "users"
+
+    id = Column(GUID, primary_key=True, default=uuid.uuid4)
+    email = Column(String(255), unique=True, nullable=False, index=True)
+    password_hash = Column(String(255), nullable=False)
+    role = Column(SAEnum(UserRole, name="user_role_enum"), nullable=False, default=UserRole.CALL_CENTER)
+    is_active = Column(Boolean, default=True, nullable=False)
+    external_user_id = Column(String(100), unique=True, nullable=True, index=True)
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+    updated_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
+
+    employee = relationship("Employee", back_populates="user", uselist=False, cascade="all, delete-orphan")
+
+
+class Team(Base):
+    __tablename__ = "teams"
+
+    id = Column(GUID, primary_key=True, default=uuid.uuid4)
+    name = Column(String(100), unique=True, nullable=False)
+    code = Column(String(50), unique=True, nullable=False)
+    supervisor_id = Column(GUID, ForeignKey("employees.id", ondelete="SET NULL"), nullable=True)
+    max_concurrent_leave = Column(Integer, default=1, nullable=False)
+    min_active_staff = Column(Integer, default=1, nullable=False)
+    is_capacity_active = Column(Boolean, default=True, nullable=False)
+    capacity_effective_date = Column(Date, nullable=True)
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+
+    members = relationship("Employee", back_populates="team", foreign_keys="Employee.team_id")
+
+
+class Employee(Base):
+    __tablename__ = "employees"
+
+    id = Column(GUID, primary_key=True, default=uuid.uuid4)
+    user_id = Column(GUID, ForeignKey("users.id", ondelete="CASCADE"), unique=True, nullable=False)
+    employee_code = Column(String(50), unique=True, nullable=False, index=True)
+    first_name = Column(String(100), nullable=False)
+    last_name = Column(String(100), nullable=False)
+    team_id = Column(GUID, ForeignKey("teams.id", ondelete="SET NULL"), nullable=True)
+    supervisor_id = Column(GUID, ForeignKey("employees.id", ondelete="SET NULL"), nullable=True)
+    hire_date = Column(Date, nullable=False)
+    external_employee_id = Column(String(100), unique=True, nullable=True, index=True)
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+
+    user = relationship("User", back_populates="employee")
+    team = relationship("Team", back_populates="members", foreign_keys=[team_id])
+    supervisor = relationship("Employee", remote_side=[id], foreign_keys=[supervisor_id], backref="subordinates")
+    balances = relationship("LeaveBalance", back_populates="employee", cascade="all, delete-orphan")
+    applications = relationship("LeaveApplication", back_populates="employee", cascade="all, delete-orphan")
+
+
+class LeaveType(Base):
+    __tablename__ = "leave_types"
+
+    id = Column(GUID, primary_key=True, default=uuid.uuid4)
+    code = Column(String(50), unique=True, nullable=False, index=True)
+    name = Column(String(100), nullable=False)
+    description = Column(Text, nullable=True)
+    is_paid = Column(Boolean, default=True, nullable=False)
+    is_active = Column(Boolean, default=True, nullable=False)
+    requires_attachment = Column(Boolean, default=False, nullable=False)
+    annual_days = Column(Numeric(5, 2), default=0.00, nullable=False)
+    requires_admin_final_approval = Column(Boolean, default=True, nullable=False)
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+
+    balances = relationship("LeaveBalance", back_populates="leave_type")
+    applications = relationship("LeaveApplication", back_populates="leave_type")
+
+
+class LeaveBalance(Base):
+    __tablename__ = "leave_balances"
+
+    id = Column(GUID, primary_key=True, default=uuid.uuid4)
+    employee_id = Column(GUID, ForeignKey("employees.id", ondelete="CASCADE"), nullable=False)
+    leave_type_id = Column(GUID, ForeignKey("leave_types.id", ondelete="CASCADE"), nullable=False)
+    year = Column(Integer, nullable=False)
+    opening_balance = Column(Numeric(5, 2), default=0.00, nullable=False)
+    accrued_days = Column(Numeric(5, 2), default=0.00, nullable=False)
+    used_days = Column(Numeric(5, 2), default=0.00, nullable=False)
+    pending_days = Column(Numeric(5, 2), default=0.00, nullable=False)
+    carry_forward_days = Column(Numeric(5, 2), default=0.00, nullable=False)
+    updated_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
+
+    __table_args__ = (
+        UniqueConstraint("employee_id", "leave_type_id", "year", name="uq_emp_leave_year"),
+    )
+
+    employee = relationship("Employee", back_populates="balances")
+    leave_type = relationship("LeaveType", back_populates="balances")
+    transactions = relationship("LeaveBalanceTransaction", back_populates="balance", cascade="all, delete-orphan")
+
+    @property
+    def remaining_days(self) -> float:
+        from decimal import Decimal
+        opening = Decimal(str(self.opening_balance or 0))
+        accrued = Decimal(str(self.accrued_days or 0))
+        cf = Decimal(str(self.carry_forward_days or 0))
+        used = Decimal(str(self.used_days or 0))
+        pending = Decimal(str(self.pending_days or 0))
+        return float(opening + accrued + cf - used - pending)
+
+
+class LeaveBalanceTransaction(Base):
+    __tablename__ = "leave_balance_transactions"
+
+    id = Column(GUID, primary_key=True, default=uuid.uuid4)
+    balance_id = Column(GUID, ForeignKey("leave_balances.id", ondelete="CASCADE"), nullable=False)
+    transaction_type = Column(SAEnum(TransactionType, name="transaction_type_enum"), nullable=False)
+    days = Column(Numeric(5, 2), nullable=False)
+    reason = Column(String(255), nullable=False)
+    reference_id = Column(GUID, nullable=True)
+    performed_by = Column(GUID, ForeignKey("users.id"), nullable=True)
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+
+    balance = relationship("LeaveBalance", back_populates="transactions")
+
+
+class LeaveApplication(Base):
+    __tablename__ = "leave_applications"
+
+    id = Column(GUID, primary_key=True, default=uuid.uuid4)
+    application_number = Column(String(50), unique=True, nullable=False, index=True)
+    employee_id = Column(GUID, ForeignKey("employees.id", ondelete="CASCADE"), nullable=False)
+    leave_type_id = Column(GUID, ForeignKey("leave_types.id"), nullable=False)
+    start_date = Column(Date, nullable=False)
+    end_date = Column(Date, nullable=False)
+    total_days = Column(Numeric(5, 2), nullable=False)
+    reason = Column(Text, nullable=False)
+    status = Column(
+        SAEnum(ApplicationStatus, name="application_status_enum"),
+        default=ApplicationStatus.SUBMITTED,
+        nullable=False,
+        index=True
+    )
+    rejection_reason = Column(Text, nullable=True)
+    is_capacity_override = Column(Boolean, default=False, nullable=False)
+    capacity_override_reason = Column(Text, nullable=True)
+    capacity_override_by = Column(GUID, ForeignKey("users.id"), nullable=True)
+    capacity_override_at = Column(DateTime(timezone=True), nullable=True)
+    capacity_warning = Column(Text, nullable=True)
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+    updated_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
+
+    __table_args__ = (
+        Index("ix_leave_emp_dates_status", "employee_id", "start_date", "end_date", "status"),
+    )
+
+    employee = relationship("Employee", back_populates="applications")
+    leave_type = relationship("LeaveType", back_populates="applications")
+    approvals = relationship("LeaveApproval", back_populates="application", cascade="all, delete-orphan", order_by="LeaveApproval.created_at")
+    documents = relationship("LeaveDocument", back_populates="application", cascade="all, delete-orphan")
+
+
+class LeaveApproval(Base):
+    __tablename__ = "leave_approvals"
+
+    id = Column(GUID, primary_key=True, default=uuid.uuid4)
+    application_id = Column(GUID, ForeignKey("leave_applications.id", ondelete="CASCADE"), nullable=False)
+    stage = Column(SAEnum(ApprovalStage, name="approval_stage_enum"), nullable=False)
+    approver_id = Column(GUID, ForeignKey("employees.id"), nullable=False)
+    status = Column(SAEnum(ApprovalStatus, name="approval_status_enum"), default=ApprovalStatus.PENDING, nullable=False)
+    comments = Column(Text, nullable=True)
+    actioned_at = Column(DateTime(timezone=True), nullable=True)
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+
+    application = relationship("LeaveApplication", back_populates="approvals")
+
+
+class LeaveDocument(Base):
+    __tablename__ = "leave_documents"
+
+    id = Column(GUID, primary_key=True, default=uuid.uuid4)
+    application_id = Column(GUID, ForeignKey("leave_applications.id", ondelete="CASCADE"), nullable=False)
+    original_name = Column(String(255), nullable=False)
+    stored_filename = Column(String(255), nullable=False)
+    file_path = Column(String(500), nullable=False)
+    file_size = Column(Integer, nullable=False)
+    mime_type = Column(String(100), nullable=False)
+    uploaded_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+
+    application = relationship("LeaveApplication", back_populates="documents")
+
+
+class PublicHoliday(Base):
+    __tablename__ = "public_holidays"
+
+    id = Column(GUID, primary_key=True, default=uuid.uuid4)
+    name = Column(String(150), nullable=False)
+    holiday_date = Column(Date, unique=True, nullable=False, index=True)
+    is_recurring = Column(Boolean, default=False)
+    is_published = Column(Boolean, default=True, nullable=False)
+    confirmation_status = Column(
+        SAEnum(HolidayConfirmation, name="holiday_confirmation_enum"),
+        default=HolidayConfirmation.PREDICTED,
+        nullable=False
+    )
+    source_type = Column(
+        SAEnum(HolidaySourceType, name="holiday_source_type_enum"),
+        default=HolidaySourceType.STATUTORY_LIBRARY,
+        nullable=False
+    )
+    country_code = Column(String(10), default="NG", nullable=False)
+    jurisdiction = Column(String(50), default="NATIONAL", nullable=False)
+    source_details = Column(Text, nullable=True)
+    official_announcement_url = Column(Text, nullable=True)
+    detected_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+    last_synced_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
+
+
+class AuditLog(Base):
+    __tablename__ = "audit_logs"
+
+    id = Column(GUID, primary_key=True, default=uuid.uuid4)
+    user_id = Column(GUID, nullable=True)
+    action = Column(String(100), nullable=False, index=True)
+    entity_name = Column(String(50), nullable=False)
+    entity_id = Column(GUID, nullable=False)
+    details = Column(JsonType, nullable=True)
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), index=True)
+
+
+class Notification(Base):
+    __tablename__ = "notifications"
+
+    id = Column(GUID, primary_key=True, default=uuid.uuid4)
+    user_id = Column(GUID, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    title = Column(String(255), nullable=False)
+    message = Column(Text, nullable=False)
+    notification_type = Column(String(50), nullable=False, index=True)
+    link_url = Column(String(255), nullable=True)
+    is_read = Column(Boolean, default=False, nullable=False, index=True)
+    email_sent = Column(Boolean, default=False, nullable=False)
+    email_recipient = Column(String(255), nullable=True)
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), index=True)
+
+    user = relationship("User", backref="notifications")
+
