@@ -108,9 +108,30 @@ If the database already has tables created prior to Alembic:
 cd cx-leave-management
 alembic stamp 0001_initial_schema
 alembic upgrade head
-# Optional: rotate an existing default admin credential safely without touching other users
+```
+
+#### Safely Rotating an Existing Administrator Password
+
+**Option A — Inside Render Shell (uses Render's internal `DATABASE_URL`):**
+```bash
+cd /app
+# 1. Verify connectivity and account existence without making changes
+python provision_admin.py --email admin@cxsystem.com --rotate-existing --dry-run
+
+# 2. Rotate password interactively (type CONFIRM when prompted; password characters are hidden)
 python provision_admin.py --email admin@cxsystem.com --rotate-existing
 ```
+
+**Option B — From Local Windows PowerShell (uses Render's External Database URL with TLS/SSL):**
+```powershell
+cd cx-leave-management
+# 1. Dry-run check against Render External Database URL (do not commit the URL)
+python provision_admin.py --email admin@cxsystem.com --rotate-existing --dry-run --database-url "<RENDER_EXTERNAL_DATABASE_URL>"
+
+# 2. Rotate password (type CONFIRM when prompted; password characters are intentionally hidden)
+python provision_admin.py --email admin@cxsystem.com --rotate-existing --database-url "<RENDER_EXTERNAL_DATABASE_URL>"
+```
+`provision_admin.py` verifies database connectivity before prompting, displays only the target hostname and database name (never credentials), requires `CONFIRM` before modifying a production/existing administrator, and supports `PROVISION_ADMIN_PASSWORD` for non-interactive automation (`--yes` skips the `CONFIRM` prompt).
 
 ---
 
