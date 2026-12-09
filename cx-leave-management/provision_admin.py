@@ -49,6 +49,13 @@ async def provision_admin(
         res = await db.execute(select(User).where(User.email == normalized_email))
         existing_user = res.scalar_one_or_none()
 
+        if rotate_existing and existing_user is None:
+            raise RuntimeError(
+                f"Cannot rotate '{normalized_email}': "
+                "account does not exist in this database. "
+                "No account was created."
+            )
+
         if existing_user:
             if not rotate_existing:
                 raise RuntimeError(
