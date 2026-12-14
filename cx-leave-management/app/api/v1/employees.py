@@ -50,8 +50,9 @@ async def create_employee(
     db: AsyncSession = Depends(get_db),
     admin_user: User = Depends(require_roles(UserRole.ADMIN))
 ):
-    # Check duplicate email
-    existing_user = await db.execute(select(User).where(User.email == payload.email))
+    # Check duplicate email (case-insensitive)
+    normalized_email = payload.email.strip().lower()
+    existing_user = await db.execute(select(User).where(func.lower(User.email) == normalized_email))
     if existing_user.scalar_one_or_none():
         raise HTTPException(status_code=400, detail="User with this email already exists")
 
@@ -61,7 +62,7 @@ async def create_employee(
         raise HTTPException(status_code=400, detail="Employee code already in use")
 
     new_user = User(
-        email=payload.email,
+        email=normalized_email,
         password_hash=get_password_hash(payload.password),
         role=payload.role,
         must_change_password=not settings.is_testing,

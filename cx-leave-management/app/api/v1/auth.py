@@ -3,7 +3,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.security import OAuth2PasswordRequestForm
 from jose import JWTError, jwt
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.deps import get_current_user
 from app.core.config import settings
@@ -33,7 +33,8 @@ async def login(
     db: AsyncSession = Depends(get_db)
 ):
     # Swagger's form sends the email in form_data.username
-    stmt = select(User).where(User.email == form_data.username)
+    normalized_email = (form_data.username or "").strip().lower()
+    stmt = select(User).where(func.lower(User.email) == normalized_email)
     res = await db.execute(stmt)
     user = res.scalar_one_or_none()
 
