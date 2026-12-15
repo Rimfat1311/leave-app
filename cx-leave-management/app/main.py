@@ -68,7 +68,14 @@ async def _run_sqlite_column_migrations(conn):
 async def lifespan(app: FastAPI):
     validate_production_settings(settings)
     redacted_url = redact_database_url(settings.get_async_db_config()[0])
-    logger.info("Starting %s in '%s' mode (DB: %s)", settings.PROJECT_NAME, settings.env_name, redacted_url)
+    logger.info(
+        "Starting %s in '%s' mode (DB: %s, Email: %s enabled=%s)",
+        settings.PROJECT_NAME,
+        settings.env_name,
+        redacted_url,
+        settings.email_provider_name,
+        settings.EMAIL_NOTIFICATIONS_ENABLED,
+    )
 
     # In development/testing, ensure schema exists; production relies strictly on Alembic migrations.
     if not settings.is_production:

@@ -82,11 +82,31 @@ Configure a **Python 3.11** Web Service in Render:
 | `S3_ACCESS_KEY_ID` | Object storage access key |
 | `S3_SECRET_ACCESS_KEY` | Object storage secret key |
 | `EMAIL_NOTIFICATIONS_ENABLED` | `true` |
-| `SMTP_HOST` / `SMTP_PORT` | e.g. `smtp.gmail.com` / `587` |
-| `SMTP_USER` / `SMTP_PASSWORD` | SMTP account & App Password |
-| `SMTP_FROM_EMAIL` / `SMTP_FROM_NAME` | Sender identity |
+| `EMAIL_PROVIDER` | `gmail_api` (recommended on Render Free over HTTPS port `443`) or `smtp` |
+| `GMAIL_CLIENT_ID` | Google Cloud OAuth 2.0 Client ID (required when `EMAIL_PROVIDER=gmail_api`) |
+| `GMAIL_CLIENT_SECRET` | Google Cloud OAuth 2.0 Client Secret |
+| `GMAIL_REFRESH_TOKEN` | OAuth 2.0 Refresh Token authorized for `https://www.googleapis.com/auth/gmail.send` |
+| `GMAIL_SENDER_EMAIL` | Your Gmail address used as the sender |
+| `SMTP_FROM_NAME` | Sender display name (e.g. `HBM Leave Management`) |
+| `SMTP_HOST` / `SMTP_PORT` / `SMTP_USER` / `SMTP_PASSWORD` | Optional SMTP fallback (only required when `EMAIL_PROVIDER=smtp`) |
 
 > **Important (Document Storage):** Keep your S3/R2 bucket **private** (no public ACLs or public URLs). Documents are validated by extension, streaming size (`<= 10 MB`), and magic-byte file signature, and served strictly through `GET /api/v1/leave-applications/documents/{id}/download` after RBAC verification.
+
+#### Gmail API (OAuth 2.0) Setup for Render Free (HTTPS Port 443)
+Render Free blocks outbound SMTP ports (`465` and `587`), so configure `EMAIL_PROVIDER=gmail_api`:
+1. **Google Cloud Console:** Create or select a project, then go to **APIs & Services -> Library** and enable **Gmail API**.
+2. **OAuth Consent Screen:**
+   - Choose **External** (or **Internal** for Google Workspace).
+   - Add the scope `https://www.googleapis.com/auth/gmail.send`.
+   - **Important:** While the OAuth Consent Screen is in **Testing** mode, Google expires refresh tokens after **7 days** (and only listed Test Users can authorize). For long-lived production tokens, **Publish** the OAuth app in **Audience / OAuth consent screen** (for your own single sender account, you can authorize it via the "Advanced -> Go to app" prompt without full Google verification).
+3. **Create OAuth Credentials:** Go to **APIs & Services -> Credentials -> Create Credentials -> OAuth client ID -> Web application**, and add `https://developers.google.com/oauthplayground` as an Authorized redirect URI.
+4. **Obtain Refresh Token Securely (Local Only — Never Paste in Chat or Git):**
+   - Open [Google OAuth 2.0 Playground](https://developers.google.com/oauthplayground).
+   - Click the gear icon (**OAuth 2.0 configuration**), check **Use your own OAuth credentials**, and enter your `GMAIL_CLIENT_ID` and `GMAIL_CLIENT_SECRET`.
+   - Enter scope `https://www.googleapis.com/auth/gmail.send`, click **Authorize APIs**, sign in with your Gmail sender account, and click **Exchange authorization code for tokens** to copy the `refresh_token`.
+5. **Configure Render & Test:**
+   - Add `EMAIL_PROVIDER=gmail_api`, `EMAIL_NOTIFICATIONS_ENABLED=true`, `GMAIL_CLIENT_ID`, `GMAIL_CLIENT_SECRET`, `GMAIL_REFRESH_TOKEN`, and `GMAIL_SENDER_EMAIL` in **Render -> Environment**.
+   - As an Admin, check `GET /api/v1/notifications/email-config-status` and trigger `POST /api/v1/notifications/test-email` with `{"to_email": "your-email@gmail.com"}`.
 
 ---
 

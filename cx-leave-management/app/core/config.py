@@ -19,6 +19,13 @@ _PLACEHOLDER_SMTP_PASSWORDS = {
     "changeme",
     "password",
 }
+_PLACEHOLDER_GMAIL_VALUES = {
+    "your_gmail_client_id",
+    "your_gmail_client_secret",
+    "your_gmail_refresh_token",
+    "changeme",
+    "replace_me",
+}
 
 
 def redact_database_url(url: str) -> str:
@@ -105,9 +112,14 @@ class Settings(BaseSettings):
     ENABLE_BACKGROUND_WORKERS: bool = True
     AUTH_RATE_LIMIT_PER_MINUTE: int = 10
 
-    # Live Mail / SMTP Configuration
+    # Email Delivery Configuration ('gmail_api' default in production; 'smtp' explicit fallback)
     FRONTEND_URL: str = "http://localhost:3000"
     EMAIL_NOTIFICATIONS_ENABLED: bool = True
+    EMAIL_PROVIDER: str = ""
+    GMAIL_CLIENT_ID: str = ""
+    GMAIL_CLIENT_SECRET: str = ""
+    GMAIL_REFRESH_TOKEN: str = ""
+    GMAIL_SENDER_EMAIL: str = ""
     SMTP_HOST: str = ""
     SMTP_PORT: int = 587
     SMTP_USER: str = ""
@@ -132,6 +144,15 @@ class Settings(BaseSettings):
     @property
     def is_testing(self) -> bool:
         return self.env_name == "testing"
+
+    @property
+    def email_provider_name(self) -> str:
+        explicit = (self.EMAIL_PROVIDER or "").strip().lower()
+        if explicit:
+            return explicit
+        if self.is_production or (self.GMAIL_CLIENT_ID or "").strip():
+            return "gmail_api"
+        return "smtp"
 
     @property
     def api_docs_enabled(self) -> bool:
@@ -191,10 +212,31 @@ def validate_production_settings(cfg: Settings) -> None:
         )
 
     if cfg.EMAIL_NOTIFICATIONS_ENABLED:
-        if not (cfg.SMTP_HOST and cfg.SMTP_USER and cfg.SMTP_PASSWORD):
-            errors.append("SMTP_HOST, SMTP_USER, and SMTP_PASSWORD must be configured when EMAIL_NOTIFICATIONS_ENABLED=true in production.")
-        elif cfg.SMTP_PASSWORD in _PLACEHOLDER_SMTP_PASSWORDS:
-            errors.append("SMTP_PASSWORD cannot be a placeholder value in production.")
+        provider = cfg.email_provider_name
+        if provider == "gmail_api":
+            if not (
+                (cfg.GMAIL_CLIENT_ID or "").strip()
+                and (cfg.GMAIL_CLIENT_SECRET or "").strip()
+                and (cfg.GMAIL_REFRESH_TOKEN or "").strip()
+                and (cfg.GMAIL_SENDER_EMAIL or "").strip()
+            ):
+                errors.append(
+                    "GMAIL_CLIENT_ID, GMAIL_CLIENT_SECRET, GMAIL_REFRESH_TOKEN, and GMAIL_SENDER_EMAIL "
+                    "must be configured when EMAIL_PROVIDER=gmail_api and EMAIL_NOTIFICATIONS_ENABLED=true in production."
+                )
+            elif any(
+                val.strip().lower() in _PLACEHOLDER_GMAIL_VALUES
+                for val in (cfg.GMAIL_CLIENT_ID, cfg.GMAIL_CLIENT_SECRET, cfg.GMAIL_REFRESH_TOKEN)
+                if val
+            ):
+                errors.append("Gmail OAuth credentials cannot use placeholder values in production.")
+        elif provider == "smtp":
+            if not (cfg.SMTP_HOST and cfg.SMTP_USER and cfg.SMTP_PASSWORD):
+                errors.append("SMTP_HOST, SMTP_USER, and SMTP_PASSWORD must be configured when EMAIL_NOTIFICATIONS_ENABLED=true in production.")
+            elif cfg.SMTP_PASSWORD in _PLACEHOLDER_SMTP_PASSWORDS:
+                errors.append("SMTP_PASSWORD cannot be a placeholder value in production.")
+        else:
+            errors.append("EMAIL_PROVIDER must be 'gmail_api' or 'smtp'.")
 
     if errors:
         raise ValueError("Production configuration validation failed:\n- " + "\n- ".join(errors))

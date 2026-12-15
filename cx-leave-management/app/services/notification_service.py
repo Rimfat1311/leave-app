@@ -1,4 +1,5 @@
 import asyncio
+import base64
 from datetime import datetime, timedelta, timezone
 import logging
 import smtplib
@@ -7,6 +8,7 @@ from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 from typing import Any, Dict, List, Optional
 from uuid import UUID
+import httpx
 from sqlalchemy import select, and_
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -18,6 +20,43 @@ from app.services.audit_service import log_audit_event
 
 logger = logging.getLogger("notifications")
 logger.setLevel(logging.INFO)
+
+GMAIL_TOKEN_URL = "https://oauth2.googleapis.com/token"
+GMAIL_SEND_URL = "https://gmail.googleapis.com/gmail/v1/users/me/messages/send"
+
+_gmail_token_cache: Dict[str, Any] = {"access_token": None, "expires_at": 0.0}
+
+
+def _clear_gmail_token_cache() -> None:
+    _gmail_token_cache["access_token"] = None
+    _gmail_token_cache["expires_at"] = 0.0
+
+
+def is_gmail_api_configured() -> bool:
+    return bool(
+        (settings.GMAIL_CLIENT_ID or "").strip()
+        and (settings.GMAIL_CLIENT_SECRET or "").strip()
+        and (settings.GMAIL_REFRESH_TOKEN or "").strip()
+        and (settings.GMAIL_SENDER_EMAIL or "").strip()
+    )
+
+
+def _build_mime_message(
+    to_email: str,
+    from_name: str,
+    from_email: str,
+    subject: str,
+    body_text: str,
+    body_html: Optional[str] = None,
+) -> MIMEMultipart:
+    msg = MIMEMultipart("alternative")
+    msg["Subject"] = subject
+    msg["From"] = f"{from_name} <{from_email}>"
+    msg["To"] = to_email
+    msg.attach(MIMEText(body_text, "plain", "utf-8"))
+    if body_html:
+        msg.attach(MIMEText(body_html, "html", "utf-8"))
+    return msg
 
 
 def _send_smtp_sync(
@@ -39,14 +78,7 @@ def _send_smtp_sync(
     from_email = (settings.SMTP_FROM_EMAIL or smtp_user or "notifications@hbm.com").strip()
     from_name = (settings.SMTP_FROM_NAME or "HBM Leave Management").strip()
 
-    msg = MIMEMultipart("alternative")
-    msg["Subject"] = subject
-    msg["From"] = f"{from_name} <{from_email}>"
-    msg["To"] = to_email
-
-    msg.attach(MIMEText(body_text, "plain"))
-    if body_html:
-        msg.attach(MIMEText(body_html, "html"))
+    msg = _build_mime_message(to_email, from_name, from_email, subject, body_text, body_html)
 
     is_configured = bool(smtp_host and smtp_user and smtp_password)
     if not is_configured:
@@ -102,33 +134,204 @@ def _send_smtp_sync(
     return False
 
 
+async def _fetch_gmail_access_token(client: httpx.AsyncClient, force_refresh: bool = False) -> str:
+    """Retrieves a valid Gmail OAuth 2.0 access token, refreshing automatically when needed."""
+    cached_token = _gmail_token_cache.get("access_token")
+    expires_at = float(_gmail_token_cache.get("expires_at") or 0.0)
+    if cached_token and not force_refresh and time.monotonic() < (expires_at - 30):
+        return str(cached_token)
+
+    resp = await client.post(
+        GMAIL_TOKEN_URL,
+        data={
+            "client_id": settings.GMAIL_CLIENT_ID.strip(),
+            "client_secret": settings.GMAIL_CLIENT_SECRET.strip(),
+            "refresh_token": settings.GMAIL_REFRESH_TOKEN.strip(),
+            "grant_type": "refresh_token",
+        },
+    )
+    if resp.status_code in (400, 401):
+        _clear_gmail_token_cache()
+        raise RuntimeError(
+            f"Gmail OAuth token refresh failed (HTTP {resp.status_code}). "
+            "Verify GMAIL_CLIENT_ID, GMAIL_CLIENT_SECRET, and GMAIL_REFRESH_TOKEN."
+        )
+    if resp.status_code >= 400:
+        raise RuntimeError(f"Gmail OAuth token endpoint returned HTTP {resp.status_code}.")
+
+    payload = resp.json()
+    access_token = payload.get("access_token")
+    if not access_token:
+        _clear_gmail_token_cache()
+        raise RuntimeError("Gmail OAuth token response did not include an access_token.")
+
+    expires_in = int(payload.get("expires_in") or 3600)
+    _gmail_token_cache["access_token"] = access_token
+    _gmail_token_cache["expires_at"] = time.monotonic() + max(60, expires_in)
+    return str(access_token)
+
+
+async def _send_gmail_api_async(
+    to_email: str,
+    subject: str,
+    body_text: str,
+    body_html: Optional[str] = None,
+    raise_on_error: bool = False,
+) -> bool:
+    """Sends an email over HTTPS using the Gmail REST API and OAuth 2.0 refresh token."""
+    if not settings.EMAIL_NOTIFICATIONS_ENABLED:
+        logger.info("Email notifications disabled; skipped Gmail API email to %s: %s", to_email, subject)
+        return False
+
+    if not is_gmail_api_configured():
+        logger.info("[DEV EMAIL - GMAIL API NOT CONFIGURED] To: %s | Subject: %s", to_email, subject)
+        if raise_on_error:
+            raise ValueError(
+                "Gmail API is not configured. Set GMAIL_CLIENT_ID, GMAIL_CLIENT_SECRET, "
+                "GMAIL_REFRESH_TOKEN, and GMAIL_SENDER_EMAIL."
+            )
+        return False
+
+    from_email = (settings.GMAIL_SENDER_EMAIL or settings.SMTP_FROM_EMAIL or "").strip()
+    from_name = (settings.SMTP_FROM_NAME or "HBM Leave Management").strip()
+    msg = _build_mime_message(to_email, from_name, from_email, subject, body_text, body_html)
+    raw_b64 = base64.urlsafe_b64encode(msg.as_bytes()).decode("ascii")
+
+    max_attempts = max(1, int(settings.SMTP_MAX_RETRIES or 1))
+    retry_delay = max(0.2, float(settings.SMTP_RETRY_DELAY_SECONDS or 1.0))
+
+    async with httpx.AsyncClient(timeout=httpx.Timeout(15.0, connect=10.0)) as client:
+        refreshed_after_401 = False
+        for attempt in range(1, max_attempts + 1):
+            try:
+                access_token = await _fetch_gmail_access_token(client, force_refresh=refreshed_after_401)
+                resp = await client.post(
+                    GMAIL_SEND_URL,
+                    headers={"Authorization": f"Bearer {access_token}"},
+                    json={"raw": raw_b64},
+                )
+
+                if resp.status_code in (200, 202):
+                    logger.info("Live email delivered via Gmail API to %s: %s", to_email, subject)
+                    return True
+
+                if resp.status_code == 401 and not refreshed_after_401:
+                    logger.warning("Gmail API returned HTTP 401; refreshing OAuth access token and retrying.")
+                    _clear_gmail_token_cache()
+                    refreshed_after_401 = True
+                    access_token = await _fetch_gmail_access_token(client, force_refresh=True)
+                    resp = await client.post(
+                        GMAIL_SEND_URL,
+                        headers={"Authorization": f"Bearer {access_token}"},
+                        json={"raw": raw_b64},
+                    )
+                    if resp.status_code in (200, 202):
+                        logger.info("Live email delivered via Gmail API to %s: %s", to_email, subject)
+                        return True
+
+                if resp.status_code == 401:
+                    err_msg = "Gmail API authentication failed (HTTP 401)."
+                    logger.warning(err_msg)
+                    if raise_on_error:
+                        raise RuntimeError(err_msg)
+                    return False
+
+                if resp.status_code == 403:
+                    err_msg = (
+                        "Gmail API permission denied (HTTP 403). "
+                        "Ensure https://www.googleapis.com/auth/gmail.send scope is authorized."
+                    )
+                    logger.warning(err_msg)
+                    if raise_on_error:
+                        raise RuntimeError(err_msg)
+                    return False
+
+                if resp.status_code == 429 or resp.status_code >= 500:
+                    logger.warning(
+                        "Gmail API transient HTTP %s sending to %s (attempt %s/%s)",
+                        resp.status_code,
+                        to_email,
+                        attempt,
+                        max_attempts,
+                    )
+                    if attempt >= max_attempts:
+                        err_msg = f"Gmail API failed with HTTP {resp.status_code} after {max_attempts} attempts."
+                        if raise_on_error:
+                            raise RuntimeError(err_msg)
+                        return False
+                else:
+                    err_msg = f"Gmail API rejected email request with HTTP {resp.status_code}."
+                    logger.warning("%s (to=%s)", err_msg, to_email)
+                    if raise_on_error:
+                        raise RuntimeError(err_msg)
+                    return False
+            except RuntimeError as e:
+                logger.warning("Gmail API error sending to %s: %s", to_email, e)
+                if raise_on_error:
+                    raise
+                return False
+            except (httpx.TimeoutException, httpx.RequestError) as e:
+                logger.warning(
+                    "Gmail API network error sending to %s (attempt %s/%s): %s",
+                    to_email,
+                    attempt,
+                    max_attempts,
+                    type(e).__name__,
+                )
+                if attempt >= max_attempts:
+                    if raise_on_error:
+                        raise RuntimeError(f"Gmail API network failure ({type(e).__name__}).") from e
+                    return False
+
+            await asyncio.sleep(retry_delay * attempt)
+
+    return False
+
+
 async def send_email_async(to_email: str, subject: str, body_text: str, body_html: Optional[str] = None) -> bool:
     """Asynchronous non-blocking email dispatcher."""
     try:
-        
+        if settings.email_provider_name == "gmail_api":
+            return await _send_gmail_api_async(to_email, subject, body_text, body_html, raise_on_error=False)
         return await asyncio.to_thread(_send_smtp_sync, to_email, subject, body_text, body_html, False)
     except Exception as e:
-        logger.error(f"Error in send_email_async to {to_email}: {e}")
+        logger.error("Error in send_email_async to %s: %s", to_email, type(e).__name__)
         return False
 
 
 async def send_smtp_diagnostic_email(to_email: str) -> Dict[str, Any]:
-    """Sends a live diagnostic test email and returns detailed connection status."""
-    subject = "HBM Leave Management — Live SMTP Connection Test"
+    """Sends a live diagnostic test email via the active provider and returns non-sensitive status."""
+    provider = settings.email_provider_name
+    from_email = (
+        settings.GMAIL_SENDER_EMAIL.strip()
+        if provider == "gmail_api" and settings.GMAIL_SENDER_EMAIL
+        else settings.SMTP_FROM_EMAIL
+    )
+    subject = "HBM Leave Management — Live Email Connection Test"
     body_text = (
         "This is an automated test email from the HBM Customer Experience Leave Management System.\n\n"
-        f"SMTP Server: {settings.SMTP_HOST}:{settings.SMTP_PORT}\n"
-        f"Sender: {settings.SMTP_FROM_NAME} <{settings.SMTP_FROM_EMAIL}>\n"
+        f"Provider: {provider}\n"
+        f"Sender: {settings.SMTP_FROM_NAME} <{from_email}>\n"
         f"Portal URL: {settings.FRONTEND_URL}\n\n"
         "If you received this message, live email notifications are configured and working properly."
     )
+    if provider == "gmail_api":
+        await _send_gmail_api_async(to_email, subject, body_text, None, raise_on_error=True)
+        return {
+            "status": "DELIVERED",
+            "provider": "gmail_api",
+            "recipient": to_email,
+            "from_email": from_email,
+        }
+
     await asyncio.to_thread(_send_smtp_sync, to_email, subject, body_text, None, True)
     return {
         "status": "DELIVERED",
+        "provider": "smtp",
         "recipient": to_email,
         "smtp_host": settings.SMTP_HOST,
         "smtp_port": settings.SMTP_PORT,
-        "from_email": settings.SMTP_FROM_EMAIL,
+        "from_email": from_email,
     }
 
 

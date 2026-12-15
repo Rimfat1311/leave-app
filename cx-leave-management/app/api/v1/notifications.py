@@ -12,6 +12,7 @@ from app.core.database import get_db
 from app.models.enums import UserRole
 from app.models.models import Notification, User
 from app.services.notification_service import (
+    is_gmail_api_configured,
     send_forecast_shortage_digest_to_hr,
     send_smtp_diagnostic_email,
 )
@@ -125,19 +126,35 @@ class TestEmailRequest(BaseModel):
 async def get_email_config_status(
     _: User = Depends(require_roles(UserRole.ADMIN))
 ):
-    """Returns non-sensitive live SMTP configuration status for administrators."""
-    is_configured = bool(
+    """Returns non-sensitive live email configuration status for administrators."""
+    provider = settings.email_provider_name
+    smtp_configured = bool(
         (settings.SMTP_HOST or "").strip()
         and (settings.SMTP_USER or "").strip()
         and settings.SMTP_PASSWORD
     )
+    gmail_configured = is_gmail_api_configured()
+    email_configured = gmail_configured if provider == "gmail_api" else smtp_configured
+    configuration_valid = (not settings.EMAIL_NOTIFICATIONS_ENABLED) or (
+        provider in ("gmail_api", "smtp") and email_configured
+    )
+    from_email = (
+        settings.GMAIL_SENDER_EMAIL.strip()
+        if provider == "gmail_api" and settings.GMAIL_SENDER_EMAIL
+        else settings.SMTP_FROM_EMAIL
+    )
     return {
         "email_notifications_enabled": settings.EMAIL_NOTIFICATIONS_ENABLED,
-        "live_smtp_configured": is_configured,
+        "email_provider": provider,
+        "email_configured": email_configured,
+        "configuration_valid": configuration_valid,
+        "gmail_api_configured": gmail_configured,
+        "gmail_sender_email": (settings.GMAIL_SENDER_EMAIL or "").strip() or None,
+        "live_smtp_configured": smtp_configured,
         "smtp_host": settings.SMTP_HOST or None,
         "smtp_port": settings.SMTP_PORT,
         "smtp_user": settings.SMTP_USER or None,
-        "from_email": settings.SMTP_FROM_EMAIL,
+        "from_email": from_email,
         "from_name": settings.SMTP_FROM_NAME,
         "smtp_use_tls": settings.SMTP_USE_TLS,
         "smtp_use_ssl": settings.SMTP_USE_SSL,
@@ -150,10 +167,10 @@ async def test_live_email_delivery(
     payload: TestEmailRequest,
     _: User = Depends(require_roles(UserRole.ADMIN))
 ):
-    """Sends a live diagnostic test email using the configured SMTP mail server."""
+    """Sends a live diagnostic test email using the configured email provider."""
     try:
         return await send_smtp_diagnostic_email(payload.to_email)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
-        raise HTTPException(status_code=502, detail=f"SMTP connection/delivery error: {e}")
+        raise HTTPException(status_code=502, detail=f"Email delivery error: {e}")
