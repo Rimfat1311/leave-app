@@ -32,25 +32,41 @@ export const ApplyLeaveView: React.FC<ApplyLeaveViewProps> = ({ onSuccess }) => 
   const [capacityNotice, setCapacityNotice] = useState<CapacityCheckResult | null>(null);
   const [submitting, setSubmitting] = useState<boolean>(false);
   const [acknowledgedCapacity, setAcknowledgedCapacity] = useState<boolean>(false);
+  const [loadingCategories, setLoadingCategories] = useState<boolean>(true);
+  const [categoriesError, setCategoriesError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
-  useEffect(() => {
-    const loadInitData = async () => {
-      try {
-        const [types, bals] = await Promise.all([
-          leaveService.getLeaveTypes(),
-          leaveService.getMyBalances(new Date().getFullYear()),
-        ]);
-        setLeaveTypes(types);
-        setBalances(bals);
-        if (types.length > 0) {
-          setSelectedTypeId(types[0].id);
+  const loadInitData = async () => {
+    setLoadingCategories(true);
+    setCategoriesError(null);
+    try {
+      const [typesResult, balsResult] = await Promise.allSettled([
+        leaveService.getLeaveTypes(),
+        leaveService.getMyBalances(new Date().getFullYear()),
+      ]);
+
+      if (typesResult.status === 'fulfilled') {
+        setLeaveTypes(typesResult.value);
+        if (typesResult.value.length > 0) {
+          setSelectedTypeId((prev) => prev || typesResult.value[0].id);
         }
-      } catch (err) {
-        console.error('Error fetching initial data:', err);
+      } else {
+        console.error('Error fetching leave categories:', typesResult.reason);
+        setCategoriesError('Unable to load leave categories. Please try again.');
       }
-    };
+
+      if (balsResult.status === 'fulfilled') {
+        setBalances(balsResult.value);
+      } else {
+        console.error('Error fetching leave balances:', balsResult.reason);
+      }
+    } finally {
+      setLoadingCategories(false);
+    }
+  };
+
+  useEffect(() => {
     loadInitData();
   }, []);
 
@@ -238,35 +254,56 @@ export const ApplyLeaveView: React.FC<ApplyLeaveViewProps> = ({ onSuccess }) => 
               <label className="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-2">
                 Leave Category *
               </label>
-              <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-2.5">
-                {leaveTypes.map((lt) => {
-                  const isSelected = selectedTypeId === lt.id;
-                  const bal = balances.find((b) => b.leave_type_code === lt.code);
-                  return (
-                    <button
-                      type="button"
-                      key={lt.id}
-                      onClick={() => setSelectedTypeId(lt.id)}
-                      className={`flex flex-col text-left p-3.5 rounded-xl border transition ${isSelected
-                        ? 'border-red-600 bg-red-50/60 ring-2 ring-red-600/20'
-                        : 'border-slate-200 bg-slate-50/30 hover:border-slate-300 hover:bg-slate-50'
-                        }`}
-                    >
-                      <span className={`text-sm font-bold ${isSelected ? 'text-red-700' : 'text-slate-800'}`}>
-                        {lt.name}
-                      </span>
-                      <span className="text-xs text-slate-500 mt-0.5">
-                        {bal ? `${bal.remaining_days} days available` : `${lt.annual_days} days/yr`}
-                      </span>
-                      {lt.requires_attachment && (
-                        <span className="mt-2 inline-flex items-center gap-1 text-[10px] font-semibold text-amber-700 bg-amber-50 px-1.5 py-0.5 rounded border border-amber-200 w-fit">
-                          Doc Required
+              {loadingCategories ? (
+                <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 text-xs font-medium text-slate-600">
+                  Loading leave categories...
+                </div>
+              ) : categoriesError ? (
+                <div className="flex items-center justify-between gap-3 rounded-xl border border-red-200 bg-red-50 p-4 text-xs font-medium text-red-700">
+                  <span>{categoriesError}</span>
+                  <button
+                    type="button"
+                    onClick={loadInitData}
+                    className="rounded-lg bg-red-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-700"
+                  >
+                    Retry
+                  </button>
+                </div>
+              ) : leaveTypes.length === 0 ? (
+                <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-xs font-medium text-amber-800">
+                  No active leave categories are configured yet. Please contact HR/Admin to initialize leave policies.
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-2.5">
+                  {leaveTypes.map((lt) => {
+                    const isSelected = selectedTypeId === lt.id;
+                    const bal = balances.find((b) => b.leave_type_code === lt.code);
+                    return (
+                      <button
+                        type="button"
+                        key={lt.id}
+                        onClick={() => setSelectedTypeId(lt.id)}
+                        className={`flex flex-col text-left p-3.5 rounded-xl border transition ${isSelected
+                          ? 'border-red-600 bg-red-50/60 ring-2 ring-red-600/20'
+                          : 'border-slate-200 bg-slate-50/30 hover:border-slate-300 hover:bg-slate-50'
+                          }`}
+                      >
+                        <span className={`text-sm font-bold ${isSelected ? 'text-red-700' : 'text-slate-800'}`}>
+                          {lt.name}
                         </span>
-                      )}
-                    </button>
-                  );
-                })}
-              </div>
+                        <span className="text-xs text-slate-500 mt-0.5">
+                          {bal ? `${bal.remaining_days} days available` : `${lt.annual_days} days/yr`}
+                        </span>
+                        {lt.requires_attachment && (
+                          <span className="mt-2 inline-flex items-center gap-1 text-[10px] font-semibold text-amber-700 bg-amber-50 px-1.5 py-0.5 rounded border border-amber-200 w-fit">
+                            Doc Required
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
             </div>
 
             {/* Date Range Selection */}

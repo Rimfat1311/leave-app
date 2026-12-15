@@ -10,7 +10,8 @@ import argparse
 import asyncio
 from datetime import date
 from sqlalchemy import select
-from app.core.config import settings
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from app.core.config import normalize_async_database_url, settings
 from app.core.database import AsyncSessionLocal, Base, engine
 from app.core.security import get_password_hash
 from app.models.enums import UserRole
@@ -149,7 +150,7 @@ async def seed_demo_accounts(db, team_map: dict[str, Team]) -> None:
     print(f"Allocated {date.today().year} leave policy balances for {count} active demo staff.")
 
 
-async def seed(include_demo_accounts: bool | None = None):
+async def seed(include_demo_accounts: bool | None = None, database_url: str | None = None):
     """
     Seeds reference data and (in development/testing only) demo accounts.
     In production, tables must be created via Alembic migrations and demo accounts are never seeded.
@@ -160,18 +161,39 @@ async def seed(include_demo_accounts: bool | None = None):
     if settings.is_production and include_demo_accounts:
         raise RuntimeError("Refusing to seed demo or default admin accounts in production.")
 
-    if not settings.is_production:
-        async with engine.begin() as conn:
-            await conn.run_sync(Base.metadata.create_all)
+    target_engine = engine
+    session_factory = AsyncSessionLocal
+    owns_engine = False
+    if database_url:
+        from urllib.parse import urlsplit
+        host = (urlsplit(database_url.strip()).hostname or "").lower()
+        force_ssl = settings.DB_SSL_REQUIRE or host.endswith(".render.com")
+        normalized_url, connect_args = normalize_async_database_url(database_url, force_ssl=force_ssl)
+        engine_kwargs: dict = {"echo": False, "pool_pre_ping": True}
+        if connect_args:
+            engine_kwargs["connect_args"] = connect_args
+        target_engine = create_async_engine(normalized_url, **engine_kwargs)
+        session_factory = async_sessionmaker(
+            bind=target_engine,
+            class_=AsyncSession,
+            expire_on_commit=False,
+            autoflush=False,
+        )
+        owns_engine = True
 
-    async with AsyncSessionLocal() as db:
-        team_map = await seed_reference_data(db)
-        if include_demo_accounts and not settings.is_production:
-            await seed_demo_accounts(db, team_map)
-        await db.commit()
-        print("Reference data seeding completed successfully.")
+    try:
+        if not settings.is_production and not owns_engine:
+            async with target_engine.begin() as conn:
+                await conn.run_sync(Base.metadata.create_all)
 
-    await engine.dispose()
+        async with session_factory() as db:
+            team_map = await seed_reference_data(db)
+            if include_demo_accounts and not settings.is_production:
+                await seed_demo_accounts(db, team_map)
+            await db.commit()
+            print("Reference data seeding completed successfully.")
+    finally:
+        await target_engine.dispose()
 
 
 if __name__ == "__main__":
@@ -181,5 +203,15 @@ if __name__ == "__main__":
         action="store_true",
         help="Seed only leave types, holidays, and teams (safe for production).",
     )
+    parser.add_argument(
+        "--database-url",
+        default=None,
+        help="Optional target database URL override (e.g. Render External Database URL).",
+    )
     args = parser.parse_args()
-    asyncio.run(seed(include_demo_accounts=not args.reference_only and not settings.is_production))
+    asyncio.run(
+        seed(
+            include_demo_accounts=not args.reference_only and not settings.is_production,
+            database_url=args.database_url,
+        )
+    )
