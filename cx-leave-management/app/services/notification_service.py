@@ -497,6 +497,73 @@ HBM Business Continuity System
         )
 
 
+async def notify_approvers_of_leave_submission(
+    db: AsyncSession,
+    application: LeaveApplication,
+    employee: Employee,
+    leave_type_name: str,
+) -> None:
+    """
+    Notifies the assigned supervisor (if any) and all active HR Administrators
+    when an employee submits a standard leave application.
+    """
+    team_name = "CX Department"
+    if employee.team_id:
+        team = await db.get(Team, employee.team_id)
+        if team:
+            team_name = team.name
+
+    recipients_to_notify: List[User] = []
+    seen_ids = set()
+
+    if employee.supervisor_id:
+        sup_emp = await db.get(Employee, employee.supervisor_id)
+        if sup_emp and sup_emp.user_id:
+            sup_user = await db.get(User, sup_emp.user_id)
+            if sup_user and sup_user.is_active:
+                recipients_to_notify.append(sup_user)
+                seen_ids.add(sup_user.id)
+
+    admin_res = await db.execute(select(User).where(User.role == UserRole.ADMIN, User.is_active == True))
+    for admin in admin_res.scalars().all():
+        if admin.id not in seen_ids:
+            recipients_to_notify.append(admin)
+            seen_ids.add(admin.id)
+
+    portal_url = (settings.FRONTEND_URL or "").strip().rstrip("/")
+    subject = f"[Leave Request] {employee.first_name} {employee.last_name} ({team_name}) - {application.application_number}"
+    body_text = f"""Attention Supervisor / HR Administrator,
+
+Employee {employee.first_name} {employee.last_name} ({employee.employee_code}) from '{team_name}' has submitted a new leave application:
+
+- Application Number: {application.application_number}
+- Leave Category: {leave_type_name}
+- Requested Dates: {application.start_date} to {application.end_date} ({application.total_days} working days)
+- Reason: {application.reason}
+
+To review and act on this application, visit the Approvals Queue:
+{portal_url}/leave-management
+
+HBM Leave Management System
+"""
+
+    for recipient in recipients_to_notify:
+        email_delivered = await send_email_async(recipient.email, subject, body_text)
+        await create_in_app_notification(
+            db=db,
+            user_id=recipient.id,
+            title="New Leave Application Submitted",
+            message=(
+                f"{employee.first_name} {employee.last_name} ({team_name}) submitted "
+                f"{leave_type_name} ({application.application_number}) for {application.start_date} to {application.end_date}."
+            ),
+            notification_type="LEAVE_SUBMITTED",
+            link_url="/leave-management",
+            email_recipient=recipient.email,
+            email_sent=email_delivered,
+        )
+
+
 async def notify_hr_of_capacity_override(
     db: AsyncSession,
     application: LeaveApplication,

@@ -178,7 +178,7 @@ async def submit_leave_application(
         application.id, {"days": float(working_days), "app_no": app_number}
     )
 
-    # If application has capacity warning, notify supervisor & HR admins immediately
+    # Notify supervisor & HR admins immediately on submission (without duplicating capacity-warning alerts)
     if capacity_warning:
         from app.services.notification_service import notify_supervisor_of_capacity_warning
         await notify_supervisor_of_capacity_warning(
@@ -186,6 +186,14 @@ async def submit_leave_application(
             application=application,
             employee=employee,
             warning_message=capacity_warning
+        )
+    else:
+        from app.services.notification_service import notify_approvers_of_leave_submission
+        await notify_approvers_of_leave_submission(
+            db=db,
+            application=application,
+            employee=employee,
+            leave_type_name=leave_type.name,
         )
 
     await db.commit()

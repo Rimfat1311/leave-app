@@ -1,5 +1,6 @@
 from datetime import date
 import secrets
+from unittest.mock import AsyncMock, patch
 import httpx
 import pytest
 from sqlalchemy import select
@@ -7,7 +8,7 @@ from app.core.database import AsyncSessionLocal
 from app.core.security import get_password_hash
 from app.main import app
 from app.models.enums import UserRole
-from app.models.models import Employee, LeaveType, User
+from app.models.models import Employee, LeaveType, Notification, User
 from app.services.leave_service import allocate_leave_balances_for_employee
 from seed import seed_reference_data
 
@@ -65,19 +66,29 @@ async def test_leave_types_api_returns_all_eight_seeded_categories():
             assert expected_codes.issubset(codes)
             assert len(items) >= 8
 
-            # Verify leave application submission works with returned leave type
+            # Verify leave application submission works with returned leave type and notifies approvers once
             annual_id = next(item["id"] for item in items if item["code"] == "ANNUAL")
-            app_res = await client.post(
-                "/api/v1/leave-applications",
-                headers=headers,
-                json={
-                    "leave_type_id": annual_id,
-                    "start_date": "2026-11-02",
-                    "end_date": "2026-11-03",
-                    "reason": "Scheduled annual rest",
-                },
-            )
+            with patch("app.services.notification_service.send_email_async", new_callable=AsyncMock, return_value=True) as mock_send:
+                app_res = await client.post(
+                    "/api/v1/leave-applications",
+                    headers=headers,
+                    json={
+                        "leave_type_id": annual_id,
+                        "start_date": "2026-11-02",
+                        "end_date": "2026-11-03",
+                        "reason": "Scheduled annual rest",
+                    },
+                )
             assert app_res.status_code == 201
+            assert mock_send.await_count >= 1
+            sent_subjects = [call.args[1] for call in mock_send.await_args_list]
+            assert all("[Leave Request]" in s for s in sent_subjects)
+
+            async with AsyncSessionLocal() as db:
+                admin_ids = (await db.execute(select(User.id).where(User.role == UserRole.ADMIN, User.is_active == True))).scalars().all()
+                assert len(mock_send.await_args_list) == len(admin_ids)
+                notifs = (await db.execute(select(Notification).where(Notification.notification_type == "LEAVE_SUBMITTED"))).scalars().all()
+                assert len(notifs) >= len(admin_ids)
 
             # Verify seed_reference_data is idempotent and preserves existing records
             async with AsyncSessionLocal() as db:
