@@ -105,6 +105,12 @@ class Settings(BaseSettings):
     HOLIDAY_ROLLING_YEARS: int = 5
     HOLIDAY_AUTO_PUBLISH_GOVT: bool = True
 
+    # Mandatory Quarterly Leave Policy Configuration
+    QUARTERLY_REQUIRED_DAYS: int = 5
+    QUARTERLY_PRORATA_ENABLED: bool = True
+    QUARTERLY_REMINDER_DAYS_BEFORE_END: str = "14,7,2"
+    QUARTERLY_ANNUAL_MISSED_RULE: str = "no_additional_entitlement"  # no_additional_entitlement | cap_carryover_5 | cap_total_5 | none
+
     # Security & Deployment Controls
     CORS_ORIGINS: str = "http://localhost:3000,http://127.0.0.1:3000"
     ALLOWED_HOSTS: str = "localhost,127.0.0.1,testserver,test,*.onrender.com"

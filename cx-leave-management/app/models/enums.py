@@ -51,3 +51,26 @@ class HolidaySourceType(str, enum.Enum):
     MANUAL_ADMIN = "MANUAL_ADMIN"
 
 
+class QuarterlyComplianceStatus(str, enum.Enum):
+    NOT_STARTED = "NOT_STARTED"
+    IN_PROGRESS = "IN_PROGRESS"
+    COMPLETED = "COMPLETED"
+    EXCEPTION_REQUESTED = "EXCEPTION_REQUESTED"
+    EXCEPTION_PENDING = "EXCEPTION_PENDING"
+    EXCEPTION_APPROVED = "EXCEPTION_APPROVED"
+    EXCEPTION_REJECTED = "EXCEPTION_REJECTED"
+    NON_COMPLIANT = "NON_COMPLIANT"
+
+
+class DeferralRequestStatus(str, enum.Enum):
+    PENDING = "PENDING"
+    APPROVED = "APPROVED"
+    REJECTED = "REJECTED"
+
+
+class DeferredLedgerStatus(str, enum.Enum):
+    ACTIVE = "ACTIVE"
+    EXHAUSTED = "EXHAUSTED"
+    EXPIRED = "EXPIRED"
+
+

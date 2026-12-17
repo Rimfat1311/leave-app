@@ -10,6 +10,7 @@ from app.api.deps import get_current_employee, get_current_user
 from app.core.database import for_update, get_db
 from app.models.enums import ApplicationStatus, TransactionType, UserRole
 from app.models.models import (
+    DeferredLeaveLedger,
     Employee,
     LeaveApplication,
     LeaveBalance,
@@ -60,7 +61,9 @@ async def submit_application(
         start_date=payload.start_date,
         end_date=payload.end_date,
         reason=payload.reason,
-        current_user=current_user
+        current_user=current_user,
+        is_deferred_leave=payload.is_deferred_leave,
+        deferred_ledger_id=payload.deferred_ledger_id,
     )
     stmt = select(LeaveApplication).where(LeaveApplication.id == app.id).options(
         selectinload(LeaveApplication.approvals)
@@ -241,29 +244,36 @@ async def cancel_application(
         raise HTTPException(status_code=400, detail="Cannot cancel application after final HR approval or already cancelled")
 
     # Lock and release reserved pending days
-    target_year = app.start_date.year
-    bal_stmt = select(LeaveBalance).where(
-        LeaveBalance.employee_id == employee.id,
-        LeaveBalance.leave_type_id == app.leave_type_id,
-        LeaveBalance.year == target_year
-    )
-    bal_stmt = for_update(bal_stmt, db)
-    bal_res = await db.execute(bal_stmt)
-    balance = bal_res.scalar_one_or_none()
-
-    if balance:
-        curr_pending = Decimal(str(balance.pending_days or 0))
-        balance.pending_days = max(Decimal("0.0"), curr_pending - Decimal(str(app.total_days)))
-
-        reversal_txn = LeaveBalanceTransaction(
-            balance_id=balance.id,
-            transaction_type=TransactionType.REVERSAL,
-            days=app.total_days,
-            reason=f"Application {app.application_number} cancelled by employee",
-            reference_id=app.id,
-            performed_by=user.id
+    if app.is_deferred_leave and app.deferred_ledger_id:
+        l_stmt = for_update(select(DeferredLeaveLedger).where(DeferredLeaveLedger.id == app.deferred_ledger_id), db)
+        ledger = (await db.execute(l_stmt)).scalar_one_or_none()
+        if ledger:
+            curr_pending = Decimal(str(ledger.pending_days or 0))
+            ledger.pending_days = max(Decimal("0.0"), curr_pending - Decimal(str(app.total_days)))
+    else:
+        target_year = app.start_date.year
+        bal_stmt = select(LeaveBalance).where(
+            LeaveBalance.employee_id == employee.id,
+            LeaveBalance.leave_type_id == app.leave_type_id,
+            LeaveBalance.year == target_year
         )
-        db.add(reversal_txn)
+        bal_stmt = for_update(bal_stmt, db)
+        bal_res = await db.execute(bal_stmt)
+        balance = bal_res.scalar_one_or_none()
+
+        if balance:
+            curr_pending = Decimal(str(balance.pending_days or 0))
+            balance.pending_days = max(Decimal("0.0"), curr_pending - Decimal(str(app.total_days)))
+
+            reversal_txn = LeaveBalanceTransaction(
+                balance_id=balance.id,
+                transaction_type=TransactionType.REVERSAL,
+                days=app.total_days,
+                reason=f"Application {app.application_number} cancelled by employee",
+                reference_id=app.id,
+                performed_by=user.id
+            )
+            db.add(reversal_txn)
 
     app.status = ApplicationStatus.CANCELLED
 

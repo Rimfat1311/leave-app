@@ -10,8 +10,8 @@ import {
   ShieldAlert,
   UploadCloud,
 } from 'lucide-react';
-import { leaveService } from '../services/api';
-import type { CapacityCheckResult, LeaveBalance, LeaveType } from '../types';
+import { leaveService, quarterlyLeaveService } from '../services/api';
+import type { CapacityCheckResult, DeferredLedgerResponse, LeaveBalance, LeaveType } from '../types';
 
 interface ApplyLeaveViewProps {
   onSuccess: () => void;
@@ -20,6 +20,8 @@ interface ApplyLeaveViewProps {
 export const ApplyLeaveView: React.FC<ApplyLeaveViewProps> = ({ onSuccess }) => {
   const [leaveTypes, setLeaveTypes] = useState<LeaveType[]>([]);
   const [balances, setBalances] = useState<LeaveBalance[]>([]);
+  const [deferredLedgers, setDeferredLedgers] = useState<DeferredLedgerResponse[]>([]);
+  const [selectedLedgerId, setSelectedLedgerId] = useState<string>('');
   const [selectedTypeId, setSelectedTypeId] = useState<string>('');
   const [startDate, setStartDate] = useState<string>('');
   const [endDate, setEndDate] = useState<string>('');
@@ -41,9 +43,10 @@ export const ApplyLeaveView: React.FC<ApplyLeaveViewProps> = ({ onSuccess }) => 
     setLoadingCategories(true);
     setCategoriesError(null);
     try {
-      const [typesResult, balsResult] = await Promise.allSettled([
+      const [typesResult, balsResult, qtrResult] = await Promise.allSettled([
         leaveService.getLeaveTypes(),
         leaveService.getMyBalances(new Date().getFullYear()),
+        quarterlyLeaveService.getMyStatus(),
       ]);
 
       if (typesResult.status === 'fulfilled') {
@@ -60,6 +63,13 @@ export const ApplyLeaveView: React.FC<ApplyLeaveViewProps> = ({ onSuccess }) => 
         setBalances(balsResult.value);
       } else {
         console.error('Error fetching leave balances:', balsResult.reason);
+      }
+
+      if (qtrResult.status === 'fulfilled') {
+        const activeLedgers = (qtrResult.value.deferred_ledgers || []).filter(
+          (l: DeferredLedgerResponse) => l.status === 'ACTIVE' && l.remaining_days > 0
+        );
+        setDeferredLedgers(activeLedgers);
       }
     } finally {
       setLoadingCategories(false);
@@ -142,7 +152,7 @@ export const ApplyLeaveView: React.FC<ApplyLeaveViewProps> = ({ onSuccess }) => 
       return;
     }
 
-    if (selectedBalance && selectedBalance.remaining_days < calculatedDays) {
+    if (!selectedLedgerId && selectedBalance && selectedBalance.remaining_days < calculatedDays) {
       setError(
         `Insufficient balance. You have ${selectedBalance.remaining_days} days available, but requested ${calculatedDays} days.`
       );
@@ -168,6 +178,8 @@ export const ApplyLeaveView: React.FC<ApplyLeaveViewProps> = ({ onSuccess }) => 
         start_date: startDate,
         end_date: endDate,
         reason: reason.trim(),
+        is_deferred_leave: Boolean(selectedLedgerId),
+        deferred_ledger_id: selectedLedgerId || null,
       });
 
       if (attachment) {
@@ -249,6 +261,27 @@ export const ApplyLeaveView: React.FC<ApplyLeaveViewProps> = ({ onSuccess }) => 
           )}
 
           <form onSubmit={handleSubmit} className="mt-6 space-y-6">
+            {/* Optional Approved Deferred Leave Source */}
+            {deferredLedgers.length > 0 && (
+              <div className="rounded-xl border border-indigo-200 bg-indigo-50/60 p-4 space-y-2">
+                <label className="block text-xs font-bold text-indigo-900 uppercase tracking-wider">
+                  Balance Source (Ordinary Annual Leave vs. Approved Deferred Leave)
+                </label>
+                <select
+                  value={selectedLedgerId}
+                  onChange={(e) => setSelectedLedgerId(e.target.value)}
+                  className="w-full rounded-xl border border-indigo-200 bg-white px-3 py-2 text-xs font-semibold text-slate-800"
+                >
+                  <option value="">Use Ordinary Leave Balance</option>
+                  {deferredLedgers.map((l) => (
+                    <option key={l.id} value={l.id}>
+                      Approved Deferred Days from Q{l.source_quarter} {l.source_year} ({l.remaining_days}d remaining · Valid only in Q{l.valid_quarter} {l.valid_year})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
             {/* Leave Type Select */}
             <div>
               <label className="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-2">

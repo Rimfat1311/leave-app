@@ -25,6 +25,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { leaveService } from '../services/api';
+import { AdminQuarterlyComplianceTab } from '../components/AdminQuarterlyComplianceTab';
 import type {
   ApplicationDocument,
   AuditLog,
@@ -46,6 +47,7 @@ export type ManagementSubTab =
   | 'holidays'
   | 'leave-types'
   | 'adjust-balance'
+  | 'quarterly'
   | 'reports'
   | 'audit-logs';
 
@@ -721,6 +723,19 @@ export const LeaveManagementView: React.FC<LeaveManagementViewProps> = ({
           >
             <Scale className="h-4 w-4" />
             <span>Balance Adjustments</span>
+          </button>
+        )}
+
+        {isSupervisorOrAdmin && (
+          <button
+            onClick={() => setActiveTab('quarterly')}
+            className={`flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-bold transition shrink-0 ${activeTab === 'quarterly'
+              ? 'bg-red-600 text-white shadow-sm'
+              : 'text-slate-600 hover:bg-slate-100'
+              }`}
+          >
+            <BookOpen className="h-4 w-4" />
+            <span>Quarterly Compliance</span>
           </button>
         )}
 
@@ -1649,6 +1664,11 @@ export const LeaveManagementView: React.FC<LeaveManagementViewProps> = ({
             </div>
           </div>
         </div>
+      )}
+
+      {/* SUBVIEW 7: QUARTERLY COMPLIANCE */}
+      {activeTab === 'quarterly' && isSupervisorOrAdmin && (
+        <AdminQuarterlyComplianceTab isAdmin={isAdmin} />
       )}
 
       {/* SUBVIEW 7: UTILIZATION REPORTS */}

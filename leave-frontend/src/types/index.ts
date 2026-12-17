@@ -245,3 +245,94 @@ export interface NotificationItem {
   email_recipient?: string | null;
   created_at: string;
 }
+
+export type QuarterlyComplianceStatus =
+  | 'NOT_STARTED'
+  | 'IN_PROGRESS'
+  | 'COMPLETED'
+  | 'EXCEPTION_REQUESTED'
+  | 'EXCEPTION_PENDING'
+  | 'EXCEPTION_APPROVED'
+  | 'EXCEPTION_REJECTED'
+  | 'NON_COMPLIANT';
+
+export type DeferralRequestStatus = 'PENDING' | 'APPROVED' | 'REJECTED';
+export type DeferredLedgerStatus = 'ACTIVE' | 'EXHAUSTED' | 'EXPIRED';
+
+export interface QuarterlyComplianceItem {
+  id: string;
+  employee_id: string;
+  employee_name: string;
+  employee_code: string;
+  team_name?: string | null;
+  year: number;
+  quarter: number;
+  required_days: number;
+  taken_days: number;
+  remaining_days: number;
+  deferred_days: number;
+  status: QuarterlyComplianceStatus;
+  last_calculated_at: string;
+}
+
+export interface DeferralRequestResponse {
+  id: string;
+  employee_id: string;
+  employee_name?: string | null;
+  employee_code?: string | null;
+  year: number;
+  quarter: number;
+  days_requested: number;
+  reason: string;
+  unavoidable_circumstances: string;
+  proposed_start_date: string;
+  proposed_end_date: string;
+  declaration_accepted: boolean;
+  has_evidence: boolean;
+  evidence_original_name?: string | null;
+  status: DeferralRequestStatus;
+  reviewed_by?: string | null;
+  reviewed_at?: string | null;
+  review_comments?: string | null;
+  created_at: string;
+}
+
+export interface DeferredLedgerResponse {
+  id: string;
+  employee_id: string;
+  deferral_request_id: string;
+  source_year: number;
+  source_quarter: number;
+  valid_year: number;
+  valid_quarter: number;
+  approved_days: number;
+  used_days: number;
+  pending_days: number;
+  expired_days: number;
+  remaining_days: number;
+  status: DeferredLedgerStatus;
+  expires_at: string;
+}
+
+export interface EmployeeQuarterlyStatusResponse {
+  year: number;
+  current_quarter: number;
+  annual_missed_rule: string;
+  compliances: QuarterlyComplianceItem[];
+  deferral_requests: DeferralRequestResponse[];
+  deferred_ledgers: DeferredLedgerResponse[];
+}
+
+export interface QuarterlyNotificationLogItem {
+  id: string;
+  employee_id: string;
+  employee_name?: string | null;
+  year: number;
+  quarter: number;
+  days_before_end: number;
+  recipient_email: string;
+  email_sent: boolean;
+  attempts: number;
+  error_summary?: string | null;
+  sent_at: string;
+}

@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { leaveService } from '../services/api';
+import { QuarterlyComplianceSection } from '../components/QuarterlyComplianceSection';
 import type { ApplicationDocument, ApplicationStatus, LeaveApplication, LeaveBalance, LeaveType } from '../types';
 
 interface MyLeaveViewProps {
@@ -439,6 +440,7 @@ export const MyLeaveView: React.FC<MyLeaveViewProps> = ({
       {/* SUBVIEW 2: LEAVE BALANCES & ENTITLEMENTS */}
       {activeTab === 'balances' && (
         <div className="space-y-6">
+          <QuarterlyComplianceSection />
           {/* Header with Year Selector */}
           <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 bg-white rounded-2xl border border-slate-200/80 p-6 shadow-sm">
             <div>

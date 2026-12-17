@@ -9,12 +9,13 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.v1 import (
     approvals, auth, balances, calendar,
-    employees, leave_applications, leave_types, notifications, reports, teams
+    employees, leave_applications, leave_types, notifications, quarterly_leave, reports, teams
 )
 from app.core.config import redact_database_url, settings, validate_production_settings
 from app.core.database import Base, engine, get_db
 from app.services.holiday_sync_service import start_holiday_background_worker
 from app.services.notification_service import start_forecast_digest_worker
+from app.services.quarterly_leave_service import start_quarterly_compliance_worker
 
 logging.basicConfig(
     level=logging.INFO,
@@ -87,6 +88,7 @@ async def lifespan(app: FastAPI):
     if settings.ENABLE_BACKGROUND_WORKERS and not settings.is_testing:
         background_tasks.append(asyncio.create_task(start_holiday_background_worker()))
         background_tasks.append(asyncio.create_task(start_forecast_digest_worker()))
+        background_tasks.append(asyncio.create_task(start_quarterly_compliance_worker()))
 
     yield
 
@@ -164,6 +166,7 @@ def create_app() -> FastAPI:
     application.include_router(reports.router, prefix=api_prefix)
     application.include_router(teams.router, prefix=api_prefix)
     application.include_router(notifications.router, prefix=api_prefix)
+    application.include_router(quarterly_leave.router, prefix=api_prefix)
 
     @application.get("/health", tags=["Health Check"])
     async def health_check(db: AsyncSession = Depends(get_db)):

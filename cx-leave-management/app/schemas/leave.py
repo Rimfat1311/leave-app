@@ -27,6 +27,8 @@ class LeaveApplicationCreate(BaseModel):
     start_date: date
     end_date: date
     reason: str
+    is_deferred_leave: bool = False
+    deferred_ledger_id: UUID | None = None
 
 
 class CalculateDaysRequest(BaseModel):
@@ -65,6 +67,8 @@ class LeaveApplicationResponse(BaseModel):
     is_capacity_override: bool = False
     capacity_override_reason: str | None = None
     capacity_warning: str | None = None
+    is_deferred_leave: bool = False
+    deferred_ledger_id: UUID | None = None
     created_at: datetime
     approvals: list[ApprovalDetailResponse] = []
 

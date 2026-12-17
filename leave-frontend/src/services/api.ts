@@ -195,6 +195,8 @@ export const leaveService = {
     start_date: string;
     end_date: string;
     reason: string;
+    is_deferred_leave?: boolean;
+    deferred_ledger_id?: string | null;
   }): Promise<LeaveApplication> {
     const res = await apiClient.post<LeaveApplication>('/leave-applications', data);
     return res.data;
@@ -432,6 +434,93 @@ export const leaveService = {
   async sendForecastDigest(days: number = 30): Promise<{ status: string; message?: string; total_shortages?: number; notified_admins_count?: number }> {
     const res = await apiClient.post('/notifications/send-forecast-digest', null, {
       params: { days },
+    });
+    return res.data;
+  },
+};
+
+export const quarterlyLeaveService = {
+  async getMyStatus(year?: number) {
+    const res = await apiClient.get('/quarterly-leave/my-status', {
+      params: year ? { year } : undefined,
+    });
+    return res.data;
+  },
+
+  async submitDeferral(formData: FormData) {
+    const res = await apiClient.post('/quarterly-leave/deferrals', formData, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+    });
+    return res.data;
+  },
+
+  async downloadEvidence(deferralId: string, filename: string) {
+    const res = await apiClient.get(`/quarterly-leave/deferrals/${deferralId}/evidence`, {
+      responseType: 'blob',
+    });
+    const url = window.URL.createObjectURL(new Blob([res.data]));
+    const link = document.createElement('a');
+    link.href = url;
+    link.setAttribute('download', filename || 'supporting-evidence');
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    window.URL.revokeObjectURL(url);
+  },
+
+  async getAdminOverview(params?: {
+    year?: number;
+    quarter?: number;
+    team_id?: string;
+    status?: string;
+  }) {
+    const res = await apiClient.get('/quarterly-leave/admin/overview', { params });
+    return res.data;
+  },
+
+  async getAdminDeferrals(params?: { status?: string; year?: number; quarter?: number }) {
+    const res = await apiClient.get('/quarterly-leave/admin/deferrals', { params });
+    return res.data;
+  },
+
+  async reviewDeferral(deferralId: string, action: 'APPROVE' | 'REJECT', comments?: string) {
+    const res = await apiClient.post(`/quarterly-leave/admin/deferrals/${deferralId}/review`, {
+      action,
+      comments: comments || null,
+    });
+    return res.data;
+  },
+
+  async getNotificationLogs(params?: { year?: number; quarter?: number }) {
+    const res = await apiClient.get('/quarterly-leave/admin/notifications', { params });
+    return res.data;
+  },
+
+  async exportComplianceCsv(year?: number, quarter?: number) {
+    const res = await apiClient.get('/quarterly-leave/admin/export', {
+      params: { year, quarter },
+      responseType: 'blob',
+    });
+    const url = window.URL.createObjectURL(new Blob([res.data]));
+    const link = document.createElement('a');
+    link.href = url;
+    link.setAttribute('download', `quarterly_compliance_${year || 'current'}_Q${quarter || 'all'}.csv`);
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    window.URL.revokeObjectURL(url);
+  },
+
+  async runSync(year?: number, quarter?: number) {
+    const res = await apiClient.post('/quarterly-leave/admin/sync', null, {
+      params: { year, quarter },
+    });
+    return res.data;
+  },
+
+  async runReminders(daysBeforeEnd?: number) {
+    const res = await apiClient.post('/quarterly-leave/admin/run-reminders', null, {
+      params: daysBeforeEnd !== undefined ? { days_before_end: daysBeforeEnd } : undefined,
     });
     return res.data;
   },

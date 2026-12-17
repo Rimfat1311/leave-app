@@ -8,10 +8,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 from app.core.database import for_update
 from app.models.enums import (
-    ApplicationStatus, ApprovalStage, ApprovalStatus, TransactionType, UserRole
+    ApplicationStatus, ApprovalStage, ApprovalStatus, DeferredLedgerStatus, TransactionType, UserRole
 )
 from app.models.models import (
-    Employee, LeaveApplication, LeaveApproval, LeaveBalance,
+    DeferredLeaveLedger, Employee, LeaveApplication, LeaveApproval, LeaveBalance,
     LeaveBalanceTransaction, LeaveType, PublicHoliday, User
 )
 from app.services.audit_service import log_audit_event
@@ -86,7 +86,9 @@ async def submit_leave_application(
     start_date: date,
     end_date: date,
     reason: str,
-    current_user: User
+    current_user: User,
+    is_deferred_leave: bool = False,
+    deferred_ledger_id: UUID | None = None,
 ) -> LeaveApplication:
     # 1. Fetch Leave Type
     leave_type = await db.get(LeaveType, leave_type_id)
@@ -104,38 +106,80 @@ async def submit_leave_application(
     # 3. Check for overlaps
     await check_overlapping_leave(db, employee.id, start_date, end_date)
 
-    # 4. Check & Lock Balance row using SELECT ... FOR UPDATE (when on PostgreSQL)
+    # 4. Check & Lock Balance (ordinary LeaveBalance OR separate DeferredLeaveLedger)
     target_year = start_date.year
-    balance_stmt = select(LeaveBalance).where(
-        LeaveBalance.employee_id == employee.id,
-        LeaveBalance.leave_type_id == leave_type_id,
-        LeaveBalance.year == target_year
-    )
-    balance_stmt = for_update(balance_stmt, db)
+    balance = None
+    deferred_ledger = None
 
-    balance_res = await db.execute(balance_stmt)
-    balance = balance_res.scalar_one_or_none()
-
-    if not balance:
-        raise HTTPException(
-            status_code=400,
-            detail=f"No leave balance allocated for {leave_type.name} in year {target_year}"
+    if is_deferred_leave:
+        if not deferred_ledger_id:
+            raise HTTPException(status_code=400, detail="deferred_ledger_id is required when applying for deferred leave.")
+        from app.services.quarterly_leave_service import get_quarter_bounds
+        ledger_stmt = for_update(
+            select(DeferredLeaveLedger).where(
+                DeferredLeaveLedger.id == deferred_ledger_id,
+                DeferredLeaveLedger.employee_id == employee.id,
+            ),
+            db,
         )
-
-    if balance.remaining_days < float(working_days):
-        raise HTTPException(
-            status_code=400,
-            detail=f"Insufficient leave balance. Requested: {working_days}, Available: {balance.remaining_days}"
+        deferred_ledger = (await db.execute(ledger_stmt)).scalar_one_or_none()
+        if not deferred_ledger:
+            raise HTTPException(status_code=404, detail="Approved deferred leave balance not found.")
+        if deferred_ledger.status != DeferredLedgerStatus.ACTIVE:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Deferred leave balance is {deferred_ledger.status.value} and cannot be used.",
+            )
+        valid_start, valid_end = get_quarter_bounds(deferred_ledger.valid_year, deferred_ledger.valid_quarter)
+        if start_date < valid_start or end_date > valid_end:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"Deferred days from Q{deferred_ledger.source_quarter} {deferred_ledger.source_year} "
+                    f"can only be used in Q{deferred_ledger.valid_quarter} {deferred_ledger.valid_year} "
+                    f"({valid_start} to {valid_end})."
+                ),
+            )
+        if deferred_ledger.remaining_days < float(working_days):
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"Insufficient deferred leave balance. Requested: {working_days}, "
+                    f"Available: {deferred_ledger.remaining_days}"
+                ),
+            )
+        deferred_ledger.pending_days = Decimal(str(deferred_ledger.pending_days or 0)) + Decimal(str(working_days))
+    else:
+        balance_stmt = select(LeaveBalance).where(
+            LeaveBalance.employee_id == employee.id,
+            LeaveBalance.leave_type_id == leave_type_id,
+            LeaveBalance.year == target_year
         )
+        balance_stmt = for_update(balance_stmt, db)
+
+        balance_res = await db.execute(balance_stmt)
+        balance = balance_res.scalar_one_or_none()
+
+        if not balance:
+            raise HTTPException(
+                status_code=400,
+                detail=f"No leave balance allocated for {leave_type.name} in year {target_year}"
+            )
+
+        if balance.remaining_days < float(working_days):
+            raise HTTPException(
+                status_code=400,
+                detail=f"Insufficient leave balance. Requested: {working_days}, Available: {balance.remaining_days}"
+            )
+
+        # 6. Reserve pending days atomically
+        curr_pending = Decimal(str(balance.pending_days or 0))
+        balance.pending_days = curr_pending + Decimal(str(working_days))
 
     # 5. Check team capacity for advisory warning (does not block submission)
     from app.services.capacity_service import check_team_capacity
     capacity_check = await check_team_capacity(db, employee.id, start_date, end_date)
     capacity_warning = capacity_check.get("warning_message") if capacity_check else None
-
-    # 6. Reserve pending days atomically
-    curr_pending = Decimal(str(balance.pending_days or 0))
-    balance.pending_days = curr_pending + Decimal(str(working_days))
 
     app_number = f"LV-{target_year}-{secrets.token_hex(4).upper()}"
     application = LeaveApplication(
@@ -147,21 +191,24 @@ async def submit_leave_application(
         total_days=working_days,
         reason=reason,
         status=ApplicationStatus.SUBMITTED,
-        capacity_warning=capacity_warning
+        capacity_warning=capacity_warning,
+        is_deferred_leave=is_deferred_leave,
+        deferred_ledger_id=deferred_ledger.id if deferred_ledger else None,
     )
     db.add(application)
     await db.flush()
 
-    # 7. Audit transaction for reservation
-    txn = LeaveBalanceTransaction(
-        balance_id=balance.id,
-        transaction_type=TransactionType.RESERVATION,
-        days=working_days,
-        reason=f"Held pending approval for {app_number}",
-        reference_id=application.id,
-        performed_by=current_user.id
-    )
-    db.add(txn)
+    # 7. Audit transaction for ordinary leave reservation
+    if balance is not None:
+        txn = LeaveBalanceTransaction(
+            balance_id=balance.id,
+            transaction_type=TransactionType.RESERVATION,
+            days=working_days,
+            reason=f"Held pending approval for {app_number}",
+            reference_id=application.id,
+            performed_by=current_user.id
+        )
+        db.add(txn)
 
     # 7. Create Supervisor Approval Ticket if employee has supervisor
     if employee.supervisor_id:
@@ -226,21 +273,32 @@ async def process_approval_action(
 
     approver_employee = approver_user.employee
 
-    # Lock Leave Balance for accurate transaction processing
-    balance_stmt = select(LeaveBalance).where(
-        LeaveBalance.employee_id == app.employee_id,
-        LeaveBalance.leave_type_id == app.leave_type_id,
-        LeaveBalance.year == app.start_date.year
-    )
-    balance_stmt = for_update(balance_stmt, db)
-    b_res = await db.execute(balance_stmt)
-    balance = b_res.scalar_one_or_none()
-
-    if not balance:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Leave balance record not found for year {app.start_date.year}"
+    # Lock Leave Balance or Deferred Ledger for accurate transaction processing
+    balance = None
+    deferred_ledger = None
+    if app.is_deferred_leave and app.deferred_ledger_id:
+        l_stmt = for_update(
+            select(DeferredLeaveLedger).where(DeferredLeaveLedger.id == app.deferred_ledger_id),
+            db,
         )
+        deferred_ledger = (await db.execute(l_stmt)).scalar_one_or_none()
+        if not deferred_ledger:
+            raise HTTPException(status_code=400, detail="Deferred leave ledger record not found.")
+    else:
+        balance_stmt = select(LeaveBalance).where(
+            LeaveBalance.employee_id == app.employee_id,
+            LeaveBalance.leave_type_id == app.leave_type_id,
+            LeaveBalance.year == app.start_date.year
+        )
+        balance_stmt = for_update(balance_stmt, db)
+        b_res = await db.execute(balance_stmt)
+        balance = b_res.scalar_one_or_none()
+
+        if not balance:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Leave balance record not found for year {app.start_date.year}"
+            )
 
     # REJECTION FLOW
     if action == ApprovalStatus.REJECTED:
@@ -251,18 +309,22 @@ async def process_approval_action(
         app.rejection_reason = comments
 
         # Release reserved pending days back to remaining
-        curr_pending = Decimal(str(balance.pending_days or 0))
-        balance.pending_days = max(Decimal("0.0"), curr_pending - Decimal(str(app.total_days)))
+        if deferred_ledger is not None:
+            curr_pending = Decimal(str(deferred_ledger.pending_days or 0))
+            deferred_ledger.pending_days = max(Decimal("0.0"), curr_pending - Decimal(str(app.total_days)))
+        elif balance is not None:
+            curr_pending = Decimal(str(balance.pending_days or 0))
+            balance.pending_days = max(Decimal("0.0"), curr_pending - Decimal(str(app.total_days)))
 
-        reversal_txn = LeaveBalanceTransaction(
-            balance_id=balance.id,
-            transaction_type=TransactionType.REVERSAL,
-            days=app.total_days,
-            reason=f"Application {app.application_number} rejected: {comments}",
-            reference_id=app.id,
-            performed_by=approver_user.id
-        )
-        db.add(reversal_txn)
+            reversal_txn = LeaveBalanceTransaction(
+                balance_id=balance.id,
+                transaction_type=TransactionType.REVERSAL,
+                days=app.total_days,
+                reason=f"Application {app.application_number} rejected: {comments}",
+                reference_id=app.id,
+                performed_by=approver_user.id
+            )
+            db.add(reversal_txn)
 
         # Mark pending approval stages
         for stage in app.approvals:
@@ -333,19 +395,27 @@ async def process_approval_action(
             else:
                 # Direct approval: Finalize deduction
                 app.status = ApplicationStatus.ADMIN_APPROVED
-                curr_pending = Decimal(str(balance.pending_days or 0))
-                curr_used = Decimal(str(balance.used_days or 0))
-                balance.pending_days = max(Decimal("0.0"), curr_pending - Decimal(str(app.total_days)))
-                balance.used_days = curr_used + Decimal(str(app.total_days))
-                deduction_txn = LeaveBalanceTransaction(
-                    balance_id=balance.id,
-                    transaction_type=TransactionType.DEDUCTION,
-                    days=app.total_days,
-                    reason=f"Approved leave {app.application_number}",
-                    reference_id=app.id,
-                    performed_by=approver_user.id
-                )
-                db.add(deduction_txn)
+                if deferred_ledger is not None:
+                    curr_pending = Decimal(str(deferred_ledger.pending_days or 0))
+                    curr_used = Decimal(str(deferred_ledger.used_days or 0))
+                    deferred_ledger.pending_days = max(Decimal("0.0"), curr_pending - Decimal(str(app.total_days)))
+                    deferred_ledger.used_days = curr_used + Decimal(str(app.total_days))
+                    if deferred_ledger.remaining_days <= 0:
+                        deferred_ledger.status = DeferredLedgerStatus.EXHAUSTED
+                elif balance is not None:
+                    curr_pending = Decimal(str(balance.pending_days or 0))
+                    curr_used = Decimal(str(balance.used_days or 0))
+                    balance.pending_days = max(Decimal("0.0"), curr_pending - Decimal(str(app.total_days)))
+                    balance.used_days = curr_used + Decimal(str(app.total_days))
+                    deduction_txn = LeaveBalanceTransaction(
+                        balance_id=balance.id,
+                        transaction_type=TransactionType.DEDUCTION,
+                        days=app.total_days,
+                        reason=f"Approved leave {app.application_number}",
+                        reference_id=app.id,
+                        performed_by=approver_user.id
+                    )
+                    db.add(deduction_txn)
 
         # Stage 2: Admin Final Approval
         elif app.status == ApplicationStatus.SUPERVISOR_APPROVED:
@@ -354,10 +424,18 @@ async def process_approval_action(
 
             app.status = ApplicationStatus.ADMIN_APPROVED
             # Exactly once deduction
-            curr_pending = Decimal(str(balance.pending_days or 0))
-            curr_used = Decimal(str(balance.used_days or 0))
-            balance.pending_days = max(Decimal("0.0"), curr_pending - Decimal(str(app.total_days)))
-            balance.used_days = curr_used + Decimal(str(app.total_days))
+            if deferred_ledger is not None:
+                curr_pending = Decimal(str(deferred_ledger.pending_days or 0))
+                curr_used = Decimal(str(deferred_ledger.used_days or 0))
+                deferred_ledger.pending_days = max(Decimal("0.0"), curr_pending - Decimal(str(app.total_days)))
+                deferred_ledger.used_days = curr_used + Decimal(str(app.total_days))
+                if deferred_ledger.remaining_days <= 0:
+                    deferred_ledger.status = DeferredLedgerStatus.EXHAUSTED
+            elif balance is not None:
+                curr_pending = Decimal(str(balance.pending_days or 0))
+                curr_used = Decimal(str(balance.used_days or 0))
+                balance.pending_days = max(Decimal("0.0"), curr_pending - Decimal(str(app.total_days)))
+                balance.used_days = curr_used + Decimal(str(app.total_days))
 
             final_approval_record = LeaveApproval(
                 application_id=app.id,
@@ -369,15 +447,16 @@ async def process_approval_action(
             )
             db.add(final_approval_record)
 
-            deduction_txn = LeaveBalanceTransaction(
-                balance_id=balance.id,
-                transaction_type=TransactionType.DEDUCTION,
-                days=app.total_days,
-                reason=f"Final authorization for {app.application_number}",
-                reference_id=app.id,
-                performed_by=approver_user.id
-            )
-            db.add(deduction_txn)
+            if balance is not None:
+                deduction_txn = LeaveBalanceTransaction(
+                    balance_id=balance.id,
+                    transaction_type=TransactionType.DEDUCTION,
+                    days=app.total_days,
+                    reason=f"Final authorization for {app.application_number}",
+                    reference_id=app.id,
+                    performed_by=approver_user.id
+                )
+                db.add(deduction_txn)
 
         await log_audit_event(
             db,

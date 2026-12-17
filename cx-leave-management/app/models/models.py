@@ -5,11 +5,12 @@ from sqlalchemy import (
     Index, Integer, JSON, Numeric, String, Text, UniqueConstraint, Uuid
 )
 from sqlalchemy.dialects.postgresql import JSONB, UUID as PG_UUID
-from sqlalchemy.orm import relationship
+from sqlalchemy.orm import backref, relationship
 from app.core.database import Base
 from app.models.enums import (
     ApplicationStatus, ApprovalStage, ApprovalStatus, TransactionType, UserRole,
-    HolidayConfirmation, HolidaySourceType
+    HolidayConfirmation, HolidaySourceType,
+    QuarterlyComplianceStatus, DeferralRequestStatus, DeferredLedgerStatus,
 )
 
 # Cross-database compatible GUID and JSON types (native on PostgreSQL, fallback on SQLite)
@@ -160,6 +161,8 @@ class LeaveApplication(Base):
     capacity_override_by = Column(GUID, ForeignKey("users.id"), nullable=True)
     capacity_override_at = Column(DateTime(timezone=True), nullable=True)
     capacity_warning = Column(Text, nullable=True)
+    is_deferred_leave = Column(Boolean, default=False, nullable=False)
+    deferred_ledger_id = Column(GUID, ForeignKey("deferred_leave_ledger.id", ondelete="SET NULL"), nullable=True)
     created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
     updated_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
 
@@ -257,7 +260,7 @@ class Notification(Base):
     email_recipient = Column(String(255), nullable=True)
     created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), index=True)
 
-    user = relationship("User", backref="notifications")
+    user = relationship("User", backref=backref("notifications", cascade="all, delete-orphan"))
 
 
 class BackgroundJobRun(Base):
@@ -268,4 +271,123 @@ class BackgroundJobRun(Base):
     status = Column(String(30), nullable=False, default="IDLE")
     last_summary = Column(Text, nullable=True)
     updated_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
+
+
+class QuarterlyLeaveCompliance(Base):
+    __tablename__ = "quarterly_leave_compliance"
+
+    id = Column(GUID, primary_key=True, default=uuid.uuid4)
+    employee_id = Column(GUID, ForeignKey("employees.id", ondelete="CASCADE"), nullable=False, index=True)
+    year = Column(Integer, nullable=False)
+    quarter = Column(Integer, nullable=False)
+    required_days = Column(Numeric(5, 2), default=5.00, nullable=False)
+    taken_days = Column(Numeric(5, 2), default=0.00, nullable=False)
+    remaining_days = Column(Numeric(5, 2), default=5.00, nullable=False)
+    deferred_days = Column(Numeric(5, 2), default=0.00, nullable=False)
+    status = Column(
+        SAEnum(QuarterlyComplianceStatus, name="quarterly_compliance_status_enum"),
+        default=QuarterlyComplianceStatus.NOT_STARTED,
+        nullable=False,
+        index=True,
+    )
+    last_calculated_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False)
+    updated_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
+
+    __table_args__ = (
+        UniqueConstraint("employee_id", "year", "quarter", name="uq_quarterly_emp_year_qtr"),
+    )
+
+    employee = relationship("Employee", backref=backref("quarterly_compliances", cascade="all, delete-orphan"))
+
+
+class QuarterlyLeaveDeferralRequest(Base):
+    __tablename__ = "quarterly_leave_deferral_requests"
+
+    id = Column(GUID, primary_key=True, default=uuid.uuid4)
+    employee_id = Column(GUID, ForeignKey("employees.id", ondelete="CASCADE"), nullable=False, index=True)
+    year = Column(Integer, nullable=False)
+    quarter = Column(Integer, nullable=False)
+    days_requested = Column(Numeric(5, 2), nullable=False)
+    reason = Column(String(255), nullable=False)
+    unavoidable_circumstances = Column(Text, nullable=False)
+    proposed_start_date = Column(Date, nullable=False)
+    proposed_end_date = Column(Date, nullable=False)
+    declaration_accepted = Column(Boolean, default=False, nullable=False)
+    evidence_storage_key = Column(String(500), nullable=True)
+    evidence_original_name = Column(String(255), nullable=True)
+    evidence_content_type = Column(String(100), nullable=True)
+    evidence_file_size = Column(Integer, nullable=True)
+    status = Column(
+        SAEnum(DeferralRequestStatus, name="deferral_request_status_enum"),
+        default=DeferralRequestStatus.PENDING,
+        nullable=False,
+        index=True,
+    )
+    reviewed_by = Column(GUID, ForeignKey("users.id"), nullable=True)
+    reviewed_at = Column(DateTime(timezone=True), nullable=True)
+    review_comments = Column(Text, nullable=True)
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+    updated_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
+
+    employee = relationship("Employee", backref=backref("deferral_requests", cascade="all, delete-orphan"))
+    reviewer = relationship("User", foreign_keys=[reviewed_by])
+
+
+class DeferredLeaveLedger(Base):
+    __tablename__ = "deferred_leave_ledger"
+
+    id = Column(GUID, primary_key=True, default=uuid.uuid4)
+    employee_id = Column(GUID, ForeignKey("employees.id", ondelete="CASCADE"), nullable=False, index=True)
+    deferral_request_id = Column(GUID, ForeignKey("quarterly_leave_deferral_requests.id", ondelete="CASCADE"), nullable=False, unique=True)
+    source_year = Column(Integer, nullable=False)
+    source_quarter = Column(Integer, nullable=False)
+    valid_year = Column(Integer, nullable=False)
+    valid_quarter = Column(Integer, nullable=False)
+    approved_days = Column(Numeric(5, 2), nullable=False)
+    used_days = Column(Numeric(5, 2), default=0.00, nullable=False)
+    pending_days = Column(Numeric(5, 2), default=0.00, nullable=False)
+    expired_days = Column(Numeric(5, 2), default=0.00, nullable=False)
+    status = Column(
+        SAEnum(DeferredLedgerStatus, name="deferred_ledger_status_enum"),
+        default=DeferredLedgerStatus.ACTIVE,
+        nullable=False,
+        index=True,
+    )
+    expires_at = Column(Date, nullable=False)
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+    updated_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
+
+    employee = relationship("Employee", backref=backref("deferred_ledgers", cascade="all, delete-orphan"))
+    deferral_request = relationship("QuarterlyLeaveDeferralRequest", backref="ledger", uselist=False)
+
+    @property
+    def remaining_days(self) -> float:
+        from decimal import Decimal
+        approved = Decimal(str(self.approved_days or 0))
+        used = Decimal(str(self.used_days or 0))
+        pending = Decimal(str(self.pending_days or 0))
+        expired = Decimal(str(self.expired_days or 0))
+        return float(max(Decimal("0.00"), approved - used - pending - expired))
+
+
+class QuarterlyLeaveNotificationLog(Base):
+    __tablename__ = "quarterly_leave_notification_logs"
+
+    id = Column(GUID, primary_key=True, default=uuid.uuid4)
+    employee_id = Column(GUID, ForeignKey("employees.id", ondelete="CASCADE"), nullable=False, index=True)
+    user_id = Column(GUID, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    year = Column(Integer, nullable=False)
+    quarter = Column(Integer, nullable=False)
+    days_before_end = Column(Integer, nullable=False)
+    recipient_email = Column(String(255), nullable=False)
+    email_sent = Column(Boolean, default=False, nullable=False)
+    attempts = Column(Integer, default=1, nullable=False)
+    error_summary = Column(String(255), nullable=True)
+    sent_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False)
+
+    __table_args__ = (
+        UniqueConstraint("employee_id", "year", "quarter", "days_before_end", name="uq_qtr_notif_emp_year_qtr_days"),
+    )
+
+    employee = relationship("Employee", backref=backref("quarterly_notification_logs", cascade="all, delete-orphan"))
 
