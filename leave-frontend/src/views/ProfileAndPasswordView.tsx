@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { AlertCircle, CheckCircle2, KeyRound, Mail, ShieldCheck, User as UserIcon } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { PasswordInput } from '../components/PasswordInput';
 import { authService, extractErrorMessage, leaveService } from '../services/api';
 import type { Employee } from '../types';
 
@@ -159,34 +160,34 @@ export const ProfileAndPasswordView: React.FC<ProfileAndPasswordViewProps> = ({ 
             <form onSubmit={handleSubmit} className="space-y-4 text-xs">
               <div>
                 <label className="font-semibold text-slate-700 uppercase">Current Password</label>
-                <input
-                  type="password"
+                <PasswordInput
+                  wrapperClassName="mt-1"
                   required
                   value={currPwd}
                   onChange={(e) => setCurrPwd(e.target.value)}
-                  className="w-full mt-1 rounded-xl border border-slate-200 bg-slate-50 p-2.5"
+                  className="w-full rounded-xl border border-slate-200 bg-slate-50 p-2.5"
                 />
               </div>
               <div>
                 <label className="font-semibold text-slate-700 uppercase">New Password</label>
-                <input
-                  type="password"
+                <PasswordInput
+                  wrapperClassName="mt-1"
                   required
                   minLength={8}
                   value={newPwd}
                   onChange={(e) => setNewPwd(e.target.value)}
-                  className="w-full mt-1 rounded-xl border border-slate-200 bg-slate-50 p-2.5"
+                  className="w-full rounded-xl border border-slate-200 bg-slate-50 p-2.5"
                 />
               </div>
               <div>
                 <label className="font-semibold text-slate-700 uppercase">Confirm New Password</label>
-                <input
-                  type="password"
+                <PasswordInput
+                  wrapperClassName="mt-1"
                   required
                   minLength={8}
                   value={confirmPwd}
                   onChange={(e) => setConfirmPwd(e.target.value)}
-                  className="w-full mt-1 rounded-xl border border-slate-200 bg-slate-50 p-2.5"
+                  className="w-full rounded-xl border border-slate-200 bg-slate-50 p-2.5"
                 />
               </div>
               <div className="flex justify-end pt-2 border-t border-slate-100">

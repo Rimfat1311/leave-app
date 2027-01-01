@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { Bell, CheckCheck, ChevronDown, KeyRound, LogOut, Mail, Menu, Moon, X } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { PasswordInput } from './PasswordInput';
 import { authService, leaveService } from '../services/api';
 import type { NotificationItem } from '../types';
 
@@ -344,34 +345,34 @@ export const Navbar: React.FC<NavbarProps> = ({ onToggleSidebar }) => {
               <form onSubmit={handleChangePassword} className="mt-4 space-y-3 text-xs">
                 <div>
                   <label className="font-semibold text-slate-700 uppercase">Current Password</label>
-                  <input
-                    type="password"
+                  <PasswordInput
+                    wrapperClassName="mt-1"
                     required
                     value={currPwd}
                     onChange={(e) => setCurrPwd(e.target.value)}
-                    className="w-full mt-1 rounded-xl border border-slate-200 bg-slate-50 p-2.5"
+                    className="w-full rounded-xl border border-slate-200 bg-slate-50 p-2.5"
                   />
                 </div>
                 <div>
                   <label className="font-semibold text-slate-700 uppercase">New Password (min 8 chars)</label>
-                  <input
-                    type="password"
+                  <PasswordInput
+                    wrapperClassName="mt-1"
                     required
                     minLength={8}
                     value={newPwd}
                     onChange={(e) => setNewPwd(e.target.value)}
-                    className="w-full mt-1 rounded-xl border border-slate-200 bg-slate-50 p-2.5"
+                    className="w-full rounded-xl border border-slate-200 bg-slate-50 p-2.5"
                   />
                 </div>
                 <div>
                   <label className="font-semibold text-slate-700 uppercase">Confirm New Password</label>
-                  <input
-                    type="password"
+                  <PasswordInput
+                    wrapperClassName="mt-1"
                     required
                     minLength={8}
                     value={confirmPwd}
                     onChange={(e) => setConfirmPwd(e.target.value)}
-                    className="w-full mt-1 rounded-xl border border-slate-200 bg-slate-50 p-2.5"
+                    className="w-full rounded-xl border border-slate-200 bg-slate-50 p-2.5"
                   />
                 </div>
                 <div className="flex justify-end gap-2 pt-3 border-t border-slate-100">

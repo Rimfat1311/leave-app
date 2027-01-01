@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { AlertCircle, ArrowLeft, CheckCircle2, Lock, ShieldAlert } from 'lucide-react';
+import { PasswordInput } from '../components/PasswordInput';
 import { authService, extractErrorMessage } from '../services/api';
 
 export const ResetPasswordView: React.FC = () => {
@@ -138,9 +139,8 @@ export const ResetPasswordView: React.FC = () => {
                     >
                       New Password
                     </label>
-                    <input
+                    <PasswordInput
                       id="reset-new-password"
-                      type="password"
                       required
                       minLength={8}
                       value={newPassword}
@@ -155,9 +155,8 @@ export const ResetPasswordView: React.FC = () => {
                     >
                       Confirm New Password
                     </label>
-                    <input
+                    <PasswordInput
                       id="reset-confirm-password"
-                      type="password"
                       required
                       minLength={8}
                       value={confirmPassword}
