@@ -1,12 +1,20 @@
-from typing import Any
-from fastapi import APIRouter, Depends, Query
-from sqlalchemy import func, select
+from datetime import date
+from typing import Any, Optional
+from uuid import UUID
+from fastapi import APIRouter, Depends, Query, Response
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 from app.api.deps import require_roles
 from app.core.database import get_db
 from app.models.enums import ApplicationStatus, UserRole
 from app.models.models import AuditLog, Employee, LeaveApplication, PublicHoliday, Team, User
+from app.services.reporting_service import (
+    build_executive_intelligence,
+    generate_report_dataset,
+    render_table_csv,
+    render_table_pdf,
+)
 
 router = APIRouter(prefix="/reports", tags=["Reports & Audits"])
 
@@ -15,6 +23,10 @@ _ACTION_LABELS = {
     "APPROVE_APPLICATION": "Leave Approved",
     "REJECT_APPLICATION": "Leave Rejected",
     "CANCEL_APPLICATION": "Leave Cancelled",
+    "WITHDRAW_APPLICATION": "Leave Withdrawn",
+    "ADJUST_BALANCE": "Balance Adjusted",
+    "REQUEST_PASSWORD_RESET": "Password Reset Requested",
+    "RESET_PASSWORD": "Password Reset Completed",
     "TEAM_CAPACITY_OVERRIDE_AUTHORIZED": "Capacity Override Approved",
     "UPDATE_TEAM_CAPACITY_CONFIG": "Team Capacity Updated",
     "REASSIGN_EMPLOYEE_TEAM": "Team Reassigned",
@@ -172,11 +184,20 @@ def _build_audit_summary(
         status_note = f" (status: {details['status'].replace('_', ' ').title()})" if details.get("status") else ""
         return f"{verb} {app_no}{status_note}.{reason_note}"
 
-    if action == "CANCEL_APPLICATION":
+    if action in ("CANCEL_APPLICATION", "WITHDRAW_APPLICATION"):
         app_no = details.get("application_number") or (app.application_number if app else "leave request")
         days_rel = details.get("days_released")
+        verb = "Withdrew" if action == "WITHDRAW_APPLICATION" else "Cancelled"
         rel_text = f" and released {days_rel:g} reserved day(s)" if days_rel is not None else ""
-        return f"Cancelled {app_no}{rel_text}."
+        return f"{verb} {app_no}{rel_text}."
+
+    if action == "ADJUST_BALANCE":
+        days = details.get("days")
+        sign = f"+{days}" if isinstance(days, (int, float)) and days > 0 else str(days)
+        return f"Adjusted balance by {sign} day(s) for {details.get('year', '')} (New remaining: {details.get('new_remaining', 'N/A')}). Reason: {details.get('reason', 'N/A')}."
+
+    if action in ("REQUEST_PASSWORD_RESET", "RESET_PASSWORD"):
+        return "Requested a single-use password reset link." if action == "REQUEST_PASSWORD_RESET" else "Completed password reset and revoked previous sessions."
 
     if action == "TEAM_CAPACITY_OVERRIDE_AUTHORIZED":
         app_no = details.get("application_number") or (app.application_number if app else "leave request")
@@ -242,17 +263,36 @@ def _build_audit_summary(
 @router.get("/utilization")
 async def get_leave_utilization(
     db: AsyncSession = Depends(get_db),
-    _: User = Depends(require_roles(UserRole.ADMIN, UserRole.SUPERVISOR))
+    current_user: User = Depends(require_roles(UserRole.ADMIN, UserRole.SUPERVISOR))
 ):
-    stmt = select(
-        Employee.first_name,
-        Employee.last_name,
-        Employee.employee_code,
-        func.coalesce(func.sum(LeaveApplication.total_days), 0).label("total_leave_days_taken")
-    ).outerjoin(
-        LeaveApplication,
-        (LeaveApplication.employee_id == Employee.id) & (LeaveApplication.status == ApplicationStatus.ADMIN_APPROVED)
-    ).group_by(Employee.id, Employee.first_name, Employee.last_name, Employee.employee_code)
+    stmt = (
+        select(
+            Employee.first_name,
+            Employee.last_name,
+            Employee.employee_code,
+            func.coalesce(func.sum(LeaveApplication.total_days), 0).label("total_leave_days_taken")
+        )
+        .join(User, User.id == Employee.user_id)
+        .outerjoin(
+            LeaveApplication,
+            (LeaveApplication.employee_id == Employee.id) & (LeaveApplication.status == ApplicationStatus.ADMIN_APPROVED)
+        )
+        .where(User.is_active.is_(True))
+    )
+
+    if current_user.role == UserRole.SUPERVISOR:
+        if current_user.employee:
+            sup_filters = [
+                Employee.supervisor_id == current_user.employee.id,
+                Employee.id == current_user.employee.id,
+            ]
+            if current_user.employee.team_id:
+                sup_filters.append(Employee.team_id == current_user.employee.team_id)
+            stmt = stmt.where(or_(*sup_filters))
+        else:
+            return []
+
+    stmt = stmt.group_by(Employee.id, Employee.first_name, Employee.last_name, Employee.employee_code)
 
     res = await db.execute(stmt)
     return [
@@ -268,10 +308,11 @@ async def get_leave_utilization(
 @router.get("/audit-logs")
 async def get_audit_logs(
     limit: int = Query(default=50, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
     db: AsyncSession = Depends(get_db),
     _: User = Depends(require_roles(UserRole.ADMIN))
 ):
-    stmt = select(AuditLog).order_by(AuditLog.created_at.desc()).limit(limit)
+    stmt = select(AuditLog).order_by(AuditLog.created_at.desc()).offset(offset).limit(limit)
     res = await db.execute(stmt)
     logs = res.scalars().all()
 
@@ -319,4 +360,80 @@ async def get_audit_logs(
         }
         for log in logs
     ]
+
+
+@router.get("/executive-intelligence")
+async def get_executive_intelligence(
+    start_date: Optional[date] = Query(default=None),
+    end_date: Optional[date] = Query(default=None),
+    team_id: Optional[UUID] = Query(default=None),
+    year: Optional[int] = Query(default=None, ge=2020, le=2100),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_roles(UserRole.ADMIN, UserRole.SUPERVISOR)),
+):
+    """Returns real-time Executive KPIs, Planned vs. Unplanned absence, Quarterly Compliance, and Turnaround analytics."""
+    return await build_executive_intelligence(
+        db=db,
+        current_user=current_user,
+        start_date=start_date,
+        end_date=end_date,
+        team_id=team_id,
+        year=year,
+    )
+
+
+@router.get("/export/{report_type}")
+async def export_report(
+    report_type: str,
+    format: str = Query(default="csv", pattern="^(csv|pdf)$"),
+    team_id: Optional[UUID] = Query(default=None),
+    start_date: Optional[date] = Query(default=None),
+    end_date: Optional[date] = Query(default=None),
+    year: Optional[int] = Query(default=None, ge=2020, le=2100),
+    quarter: Optional[int] = Query(default=None, ge=1, le=4),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_roles(UserRole.ADMIN, UserRole.SUPERVISOR)),
+):
+    """Exports role-scoped CSV or PDF reports matching the underlying database records."""
+    title, headers, rows = await generate_report_dataset(
+        db=db,
+        report_type=report_type,
+        current_user=current_user,
+        team_id=team_id,
+        start_date=start_date,
+        end_date=end_date,
+        year=year,
+        quarter=quarter,
+    )
+    filter_parts = []
+    if year:
+        filter_parts.append(f"Year={year}")
+    if quarter:
+        filter_parts.append(f"Q{quarter}")
+    if team_id:
+        filter_parts.append(f"Team={str(team_id)[:8]}")
+    if start_date or end_date:
+        filter_parts.append(f"Dates={start_date or '...'}..{end_date or '...'}")
+    filter_summary = ", ".join(filter_parts) if filter_parts else "All Active Records"
+
+    if format == "pdf":
+        content = render_table_pdf(title, filter_summary, headers, rows)
+        return Response(
+            content=content,
+            media_type="application/pdf",
+            headers={
+                "Content-Disposition": f'attachment; filename="hbm_{report_type}_report.pdf"',
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
+
+    content = render_table_csv(title, filter_summary, headers, rows)
+    return Response(
+        content=content,
+        media_type="text/csv; charset=utf-8",
+        headers={
+            "Content-Disposition": f'attachment; filename="hbm_{report_type}_report.csv"',
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
 

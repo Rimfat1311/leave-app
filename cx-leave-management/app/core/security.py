@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta, timezone
+import hashlib
 import re
 from jose import jwt
 from passlib.context import CryptContext
@@ -49,6 +50,11 @@ def verify_password(plain_password: str, hashed_password: str) -> bool:
 
 def get_password_hash(password: str) -> str:
     return pwd_context.hash(password)
+
+
+def hash_reset_token(raw_token: str) -> str:
+    """Returns deterministic SHA-256 hex digest for password reset token storage."""
+    return hashlib.sha256((raw_token or "").encode("utf-8")).hexdigest()
 
 
 def create_access_token(data: dict, expires_delta: timedelta | None = None) -> str:

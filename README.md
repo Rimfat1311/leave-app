@@ -25,19 +25,23 @@ Enterprise Leave Management System built with **FastAPI + SQLAlchemy 2.0 Async +
 
 ## Production Deployment Guide
 
-### 1. Database — Render PostgreSQL
+### 1. Database — Render PostgreSQL, Backup & Recovery
 1. In Render, click **New + -> PostgreSQL**, select PostgreSQL 16, and provision the database.
 2. Copy the **Internal Database URL** (for Render Web Services in the same region) or **External Database URL** (for running migrations from your workstation).
-3. **Backup & Recovery:**
-   - Enable automated daily backups in Render PostgreSQL (available on Starter and above).
-   - Manual logical backup (`pg_dump`):
+3. **Backup & Recovery Strategy:**
+   - **Database Backups:** Enable automated daily snapshots in Render PostgreSQL AND run pre-migration logical backups via `pg_dump`:
      ```bash
      pg_dump "$EXTERNAL_DATABASE_URL" --format=custom --no-owner -f hbm_leave_backup_$(date +%F).dump
      ```
-   - Restore from backup (`pg_restore` into a clean target database):
+   - **Database Restore:** Restore into a clean target database with `pg_restore` and re-run `alembic upgrade head`:
      ```bash
      pg_restore --no-owner --dbname="$TARGET_DATABASE_URL" hbm_leave_backup_YYYY-MM-DD.dump
      ```
+   - **Document Object Storage Backups (S3 / R2):** Enable bucket versioning + cross-region replication or periodic encrypted `rclone sync` to an offline cold-storage bucket for `leave-documents/` prefixes. Never store production documents on ephemeral container local disk.
+   - **Application Configuration Backups:** Maintain an encrypted secret inventory (without committing `.env` to Git) listing `SECRET_KEY`, `DATABASE_URL`, `GMAIL_*`, and `S3_*` keys so a new Render service can be restored cleanly.
+   - **Deployment Rollback Procedure:**
+     1. Roll back Render Web Service and Vercel deployment to the previous verified release commit.
+     2. If a database schema downgrade is required after restoring from pre-deploy snapshot, run `alembic downgrade <target_revision>` (prefer restoring the pre-migration `pg_dump` snapshot rather than dropping tables holding new records).
 
 ---
 

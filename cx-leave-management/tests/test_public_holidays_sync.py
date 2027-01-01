@@ -165,12 +165,13 @@ async def test_cross_year_and_working_day_calculation():
     Scenario 10: Leave spanning December and January calculates correctly with public holidays.
     """
     async with AsyncSessionLocal() as db_session:
-        # Create Christmas, Boxing Day, and New Year holidays
+        # Create Christmas, Boxing Day, Boxing Day Observed (in-lieu), and New Year holidays
         dec_25 = PublicHoliday(name="Christmas Day Test", holiday_date=date(2026, 12, 25), is_published=True)
         dec_26 = PublicHoliday(name="Boxing Day Test", holiday_date=date(2026, 12, 26), is_published=True)
+        dec_28 = PublicHoliday(name="Boxing Day Observed Test", holiday_date=date(2026, 12, 28), is_published=True)
         jan_01 = PublicHoliday(name="New Year's Day Test", holiday_date=date(2027, 1, 1), is_published=True)
 
-        for h in [dec_25, dec_26, jan_01]:
+        for h in [dec_25, dec_26, dec_28, jan_01]:
             stmt_ex = select(PublicHoliday).where(PublicHoliday.holiday_date == h.holiday_date)
             res_ex = await db_session.execute(stmt_ex)
             if not res_ex.scalar_one_or_none():

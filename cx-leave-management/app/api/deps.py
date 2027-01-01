@@ -33,10 +33,11 @@ async def get_current_user(
         payload = jwt.decode(token, settings.SECRET_KEY, algorithms=[settings.ALGORITHM])
         user_id_str: str = payload.get("sub")
         token_type: str = payload.get("type")
+        token_version = int(payload.get("tv", 0))
         if user_id_str is None or token_type != "access":
             raise credentials_exception
         user_id = UUID(user_id_str)
-    except (JWTError, ValueError):
+    except (JWTError, ValueError, TypeError):
         raise credentials_exception
 
     stmt = select(User).where(User.id == user_id).options(selectinload(User.employee))
@@ -47,6 +48,13 @@ async def get_current_user(
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Inactive or non-existent user account"
+        )
+
+    if token_version != int(user.token_version or 0):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Session invalidated. Please sign in again.",
+            headers={"WWW-Authenticate": "Bearer"},
         )
 
     if user.must_change_password and request.url.path not in _PASSWORD_CHANGE_EXEMPT_PATHS:

@@ -10,7 +10,7 @@ from app.core.database import Base
 from app.models.enums import (
     ApplicationStatus, ApprovalStage, ApprovalStatus, TransactionType, UserRole,
     HolidayConfirmation, HolidaySourceType,
-    QuarterlyComplianceStatus, DeferralRequestStatus, DeferredLedgerStatus,
+    QuarterlyComplianceStatus, DeferralRequestStatus, DeferredLedgerStatus, CoverageStatus,
 )
 
 # Cross-database compatible GUID and JSON types (native on PostgreSQL, fallback on SQLite)
@@ -28,6 +28,7 @@ class User(Base):
     is_active = Column(Boolean, default=True, nullable=False)
     must_change_password = Column(Boolean, default=False, nullable=False)
     password_changed_at = Column(DateTime(timezone=True), nullable=True)
+    token_version = Column(Integer, default=0, nullable=False)
     external_user_id = Column(String(100), unique=True, nullable=True, index=True)
     created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
     updated_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
@@ -323,7 +324,7 @@ class QuarterlyLeaveDeferralRequest(Base):
         nullable=False,
         index=True,
     )
-    reviewed_by = Column(GUID, ForeignKey("users.id"), nullable=True)
+    reviewed_by = Column(GUID, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     reviewed_at = Column(DateTime(timezone=True), nullable=True)
     review_comments = Column(Text, nullable=True)
     created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
@@ -390,4 +391,82 @@ class QuarterlyLeaveNotificationLog(Base):
     )
 
     employee = relationship("Employee", backref=backref("quarterly_notification_logs", cascade="all, delete-orphan"))
+
+
+class PasswordResetToken(Base):
+    __tablename__ = "password_reset_tokens"
+
+    id = Column(GUID, primary_key=True, default=uuid.uuid4)
+    user_id = Column(GUID, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    token_hash = Column(String(128), unique=True, nullable=False, index=True)
+    expires_at = Column(DateTime(timezone=True), nullable=False)
+    used_at = Column(DateTime(timezone=True), nullable=True)
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False)
+
+    user = relationship("User", backref=backref("password_reset_tokens", cascade="all, delete-orphan"))
+
+
+class LeaveCoverageAssignment(Base):
+    __tablename__ = "leave_coverage_assignments"
+
+    id = Column(GUID, primary_key=True, default=uuid.uuid4)
+    application_id = Column(GUID, ForeignKey("leave_applications.id", ondelete="CASCADE"), nullable=False, unique=True, index=True)
+    employee_id = Column(GUID, ForeignKey("employees.id", ondelete="CASCADE"), nullable=False, index=True)
+    relief_officer_id = Column(GUID, ForeignKey("employees.id", ondelete="SET NULL"), nullable=True, index=True)
+    team_id = Column(GUID, ForeignKey("teams.id", ondelete="SET NULL"), nullable=True, index=True)
+    supervisor_id = Column(GUID, ForeignKey("employees.id", ondelete="SET NULL"), nullable=True)
+    start_date = Column(Date, nullable=False)
+    end_date = Column(Date, nullable=False)
+    status = Column(
+        SAEnum(CoverageStatus, name="coverage_status_enum"),
+        default=CoverageStatus.PENDING_ASSIGNMENT,
+        nullable=False,
+        index=True,
+    )
+    assignment_remarks = Column(Text, nullable=True)
+    response_remarks = Column(Text, nullable=True)
+    override_unavailability = Column(Boolean, default=False, nullable=False)
+    assigned_by = Column(GUID, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    assigned_at = Column(DateTime(timezone=True), nullable=True)
+    responded_at = Column(DateTime(timezone=True), nullable=True)
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False)
+    updated_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
+
+    __table_args__ = (
+        Index("ix_coverage_dates_status", "start_date", "end_date", "status"),
+    )
+
+    application = relationship(
+        "LeaveApplication",
+        backref=backref("coverage_assignment", uselist=False, cascade="all, delete-orphan"),
+    )
+    employee = relationship("Employee", foreign_keys=[employee_id])
+    relief_officer = relationship("Employee", foreign_keys=[relief_officer_id])
+    supervisor = relationship("Employee", foreign_keys=[supervisor_id])
+    team = relationship("Team")
+    checklist_items = relationship(
+        "HandoverChecklistItem",
+        back_populates="coverage",
+        cascade="all, delete-orphan",
+        order_by="HandoverChecklistItem.created_at",
+    )
+
+
+class HandoverChecklistItem(Base):
+    __tablename__ = "handover_checklist_items"
+
+    id = Column(GUID, primary_key=True, default=uuid.uuid4)
+    coverage_id = Column(GUID, ForeignKey("leave_coverage_assignments.id", ondelete="CASCADE"), nullable=False, index=True)
+    application_id = Column(GUID, ForeignKey("leave_applications.id", ondelete="CASCADE"), nullable=False, index=True)
+    title = Column(String(200), nullable=False)
+    category = Column(String(80), nullable=False, default="OPERATIONS")
+    notes = Column(Text, nullable=True)
+    is_completed = Column(Boolean, default=False, nullable=False)
+    completed_by = Column(GUID, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    completed_by_name = Column(String(150), nullable=True)
+    completed_at = Column(DateTime(timezone=True), nullable=True)
+    created_by = Column(GUID, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False)
+
+    coverage = relationship("LeaveCoverageAssignment", back_populates="checklist_items")
 

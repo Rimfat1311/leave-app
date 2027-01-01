@@ -8,7 +8,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.v1 import (
-    approvals, auth, balances, calendar,
+    approvals, auth, balances, calendar, coverage,
     employees, leave_applications, leave_types, notifications, quarterly_leave, reports, teams
 )
 from app.core.config import redact_database_url, settings, validate_production_settings
@@ -24,47 +24,6 @@ logging.basicConfig(
 logger = logging.getLogger("app.main")
 
 
-async def _run_sqlite_column_migrations(conn):
-    """Safely adds missing columns to SQLite database tables without data loss."""
-    if conn.dialect.name != "sqlite":
-        return
-    tables = {
-        "public_holidays": [
-            ("is_published", "BOOLEAN DEFAULT 1"),
-            ("confirmation_status", "VARCHAR(30) DEFAULT 'PREDICTED'"),
-            ("source_type", "VARCHAR(30) DEFAULT 'STATUTORY_LIBRARY'"),
-            ("country_code", "VARCHAR(10) DEFAULT 'NG'"),
-            ("jurisdiction", "VARCHAR(50) DEFAULT 'NATIONAL'"),
-            ("source_details", "TEXT"),
-            ("official_announcement_url", "TEXT"),
-            ("detected_at", "TIMESTAMP"),
-            ("last_synced_at", "TIMESTAMP")
-        ],
-        "teams": [
-            ("max_concurrent_leave", "INTEGER DEFAULT 1"),
-            ("min_active_staff", "INTEGER DEFAULT 1"),
-            ("is_capacity_active", "BOOLEAN DEFAULT 1"),
-            ("capacity_effective_date", "DATE")
-        ],
-        "leave_applications": [
-            ("is_capacity_override", "BOOLEAN DEFAULT 0"),
-            ("capacity_override_reason", "TEXT"),
-            ("capacity_override_by", "CHAR(32)"),
-            ("capacity_override_at", "TIMESTAMP"),
-            ("capacity_warning", "TEXT")
-        ]
-    }
-    for table_name, columns in tables.items():
-        try:
-            res = await conn.execute(text(f"PRAGMA table_info({table_name})"))
-            existing_cols = {row[1] for row in res.fetchall()}
-            for col_name, col_def in columns:
-                if col_name not in existing_cols:
-                    await conn.execute(text(f"ALTER TABLE {table_name} ADD COLUMN {col_name} {col_def}"))
-        except Exception as e:
-            pass
-
-
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     validate_production_settings(settings)
@@ -78,11 +37,11 @@ async def lifespan(app: FastAPI):
         settings.EMAIL_NOTIFICATIONS_ENABLED,
     )
 
-    # In development/testing, ensure schema exists; production relies strictly on Alembic migrations.
+    # Schema evolution is standardized via Alembic migrations (`alembic upgrade head`).
+    # In isolated dev/test SQLite runs without pre-migrated schema, create missing baseline tables.
     if not settings.is_production:
         async with engine.begin() as conn:
             await conn.run_sync(Base.metadata.create_all)
-            await _run_sqlite_column_migrations(conn)
 
     background_tasks: list[asyncio.Task] = []
     if settings.ENABLE_BACKGROUND_WORKERS and not settings.is_testing:
@@ -167,6 +126,7 @@ def create_app() -> FastAPI:
     application.include_router(teams.router, prefix=api_prefix)
     application.include_router(notifications.router, prefix=api_prefix)
     application.include_router(quarterly_leave.router, prefix=api_prefix)
+    application.include_router(coverage.router, prefix=api_prefix)
 
     @application.get("/health", tags=["Health Check"])
     async def health_check(db: AsyncSession = Depends(get_db)):

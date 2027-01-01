@@ -336,3 +336,104 @@ export interface QuarterlyNotificationLogItem {
   error_summary?: string | null;
   sent_at: string;
 }
+
+export type CoverageStatus =
+  | 'PENDING_ASSIGNMENT'
+  | 'ASSIGNED'
+  | 'ACCEPTED'
+  | 'DECLINED'
+  | 'COMPLETED'
+  | 'CANCELLED';
+
+export interface HandoverChecklistItem {
+  id: string;
+  title: string;
+  category: string;
+  notes: string | null;
+  is_completed: boolean;
+  completed_by_name: string | null;
+  completed_at: string | null;
+}
+
+export interface LeaveCoverageItem {
+  id: string;
+  application_id: string;
+  application_number: string;
+  leave_type_name: string;
+  leave_status: string;
+  employee_id: string;
+  employee_name: string;
+  employee_code: string;
+  team_id: string | null;
+  team_name: string;
+  supervisor_id: string | null;
+  supervisor_name: string;
+  relief_officer_id: string | null;
+  relief_officer_name: string | null;
+  relief_officer_code: string | null;
+  start_date: string;
+  end_date: string;
+  status: CoverageStatus;
+  assignment_remarks: string | null;
+  response_remarks: string | null;
+  override_unavailability: boolean;
+  assigned_at: string | null;
+  responded_at: string | null;
+  checklist_completed: number;
+  checklist_total: number;
+  checklist: HandoverChecklistItem[];
+}
+
+export interface CoverageDashboardSummary {
+  currently_on_leave: number;
+  upcoming_scheduled: number;
+  uncovered_count: number;
+  pending_assignments: number;
+  accepted_assignments: number;
+  declined_assignments: number;
+  outstanding_handovers: number;
+  gaps_by_team: { team_name: string; gap_count: number }[];
+}
+
+export interface ExecutiveIntelligenceResponse {
+  kpis: {
+    total_employees: number;
+    employees_on_leave_today: number;
+    employees_available_today: number;
+    pending_applications: number;
+    approved_upcoming_leave: number;
+    rejected_applications: number;
+    avg_turnaround_calendar_hours: number | null;
+    avg_turnaround_working_hours: number | null;
+    turnaround_sample_size: number;
+    turnaround_method: string;
+    leave_utilization_rate_pct: number;
+    quarterly_compliance_rate_pct: number;
+    team_capacity_utilization_pct: number;
+    uncovered_leave_assignments: number;
+  };
+  absence_breakdown: {
+    planned_days: number;
+    unplanned_days: number;
+    sick_days: number;
+    emergency_days: number;
+    other_days: number;
+    by_leave_type: {
+      leave_type_code: string;
+      leave_type_name: string;
+      classification: string;
+      count: number;
+      days: number;
+    }[];
+  };
+  quarterly_compliance: {
+    year: number;
+    quarter: number;
+    compliant: number;
+    non_compliant: number;
+    approaching_deadline: number;
+    compliance_rate_pct: number;
+    by_team: { team_name: string; total: number; compliant: number; compliance_rate_pct: number }[];
+    historical_trends: { quarter: string; total: number; compliant: number; compliance_rate_pct: number }[];
+  };
+}

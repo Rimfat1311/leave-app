@@ -179,6 +179,8 @@ async def adjust_balance(
     adjustment_days = Decimal(str(payload.days))
 
     if not balance:
+        if adjustment_days < Decimal("0.0"):
+            raise HTTPException(status_code=400, detail="Balance adjustment cannot result in a negative balance.")
         balance = LeaveBalance(
             employee_id=payload.employee_id,
             leave_type_id=payload.leave_type_id,
@@ -192,6 +194,12 @@ async def adjust_balance(
         db.add(balance)
         await db.flush()
     else:
+        projected_remaining = Decimal(str(balance.remaining_days)) + adjustment_days
+        if projected_remaining < Decimal("0.0"):
+            raise HTTPException(
+                status_code=400,
+                detail=f"Adjustment would result in a negative remaining balance ({projected_remaining}).",
+            )
         current_opening = Decimal(str(balance.opening_balance or 0))
         balance.opening_balance = current_opening + adjustment_days
 
@@ -203,7 +211,40 @@ async def adjust_balance(
         performed_by=admin.id
     )
     db.add(txn)
+
+    from app.services.audit_service import log_audit_event
+    await log_audit_event(
+        db,
+        admin.id,
+        "ADJUST_BALANCE",
+        "LeaveBalance",
+        balance.id,
+        {
+            "employee_id": str(payload.employee_id),
+            "leave_type_id": str(payload.leave_type_id),
+            "year": payload.year,
+            "days": float(adjustment_days),
+            "new_remaining": balance.remaining_days,
+            "reason": payload.reason,
+        },
+    )
     await db.commit()
+
+    emp = await db.get(Employee, payload.employee_id)
+    lt = await db.get(LeaveType, payload.leave_type_id)
+    if emp:
+        from app.services.notification_service import notify_balance_adjusted
+        await notify_balance_adjusted(
+            db=db,
+            employee=emp,
+            leave_type_name=lt.name if lt else "Leave",
+            year=payload.year,
+            days_delta=float(adjustment_days),
+            new_remaining=balance.remaining_days,
+            reason=payload.reason,
+        )
+        await db.commit()
+
     return {"message": "Balance successfully adjusted", "new_remaining": balance.remaining_days}
 
 

@@ -601,7 +601,9 @@ async def run_quarterly_compliance_cycle(db: AsyncSession, as_of_date: date | No
     synced = await sync_all_quarterly_compliance(db, as_of_date=today)
     await db.commit()
     reminders = await send_quarterly_compliance_reminders(db, as_of_date=today)
-    return {"synced": synced, "expired": expired, "reminders": reminders}
+    from app.services.notification_service import send_upcoming_leave_reminders
+    upcoming = await send_upcoming_leave_reminders(db, as_of_date=today, days_ahead=2)
+    return {"synced": synced, "expired": expired, "reminders": reminders, "upcoming_leave_reminders": upcoming}
 
 
 async def start_quarterly_compliance_worker() -> None:

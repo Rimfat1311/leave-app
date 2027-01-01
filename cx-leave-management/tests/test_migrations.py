@@ -31,9 +31,15 @@ def test_alembic_fresh_database_upgrade_head(tmp_path: Path):
     assert "users" in tables
     assert "leave_documents" in tables
     assert "background_job_runs" in tables
+    assert "quarterly_leave_compliance" in tables
+    assert "quarterly_leave_deferral_requests" in tables
+    assert "deferred_leave_ledger" in tables
+    assert "password_reset_tokens" in tables
+    assert "leave_coverage_assignments" in tables
+    assert "handover_checklist_items" in tables
 
     user_cols = {row[1] for row in conn.execute("PRAGMA table_info(users)")}
-    assert {"must_change_password", "password_changed_at"}.issubset(user_cols)
+    assert {"must_change_password", "password_changed_at", "token_version"}.issubset(user_cols)
 
     doc_cols = {row[1] for row in conn.execute("PRAGMA table_info(leave_documents)")}
     assert {"storage_backend", "storage_key"}.issubset(doc_cols)
@@ -64,8 +70,11 @@ def test_alembic_existing_schema_stamp_and_upgrade_preserves_data(tmp_path: Path
     assert res_up.returncode == 0, res_up.stderr
 
     conn = sqlite3.connect(db_file)
-    row = conn.execute("SELECT email, must_change_password FROM users WHERE email='existing@hbm.com'").fetchone()
+    row = conn.execute("SELECT email, must_change_password, token_version FROM users WHERE email='existing@hbm.com'").fetchone()
     assert row is not None
     assert row[0] == "existing@hbm.com"
     assert row[1] == 0
+    assert row[2] == 0
+    tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    assert {"password_reset_tokens", "leave_coverage_assignments", "handover_checklist_items"}.issubset(tables)
     conn.close()

@@ -40,3 +40,22 @@ class UserResponse(BaseModel):
     employee_id: UUID | None = None
 
     model_config = ConfigDict(from_attributes=True)
+
+
+class ForgotPasswordRequest(BaseModel):
+    email: EmailStr
+
+
+class ResetPasswordRequest(BaseModel):
+    token: str = Field(..., min_length=16, max_length=256)
+    new_password: str = Field(..., min_length=8)
+
+    @field_validator("new_password")
+    @classmethod
+    def check_reset_password(cls, value: str) -> str:
+        return validate_password_strength(value)
+
+
+class ResetPasswordValidateResponse(BaseModel):
+    valid: bool
+    expires_at: str | None = None

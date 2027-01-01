@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import {
   AlertCircle,
   Calendar,
@@ -19,6 +20,7 @@ import {
 import { useAuth } from '../context/AuthContext';
 import { leaveService } from '../services/api';
 import { QuarterlyComplianceSection } from '../components/QuarterlyComplianceSection';
+import { MyCoverageSection } from '../components/MyCoverageSection';
 import type { ApplicationDocument, ApplicationStatus, LeaveApplication, LeaveBalance, LeaveType } from '../types';
 
 interface MyLeaveViewProps {
@@ -30,7 +32,12 @@ export const MyLeaveView: React.FC<MyLeaveViewProps> = ({
   initialTab = 'applications',
   onNavigateToApply,
 }) => {
+  const navigate = useNavigate();
   const [activeTab, setActiveTab] = useState<'applications' | 'balances'>(initialTab);
+
+  useEffect(() => {
+    setActiveTab(initialTab);
+  }, [initialTab]);
 
   // Applications State
   const [applications, setApplications] = useState<LeaveApplication[]>([]);
@@ -129,20 +136,25 @@ export const MyLeaveView: React.FC<MyLeaveViewProps> = ({
     }
   }, [activeTab, selectedYear]);
 
-  // Cancel Application
-  const handleCancel = async (appId: string) => {
-    if (!window.confirm('Are you sure you want to cancel this leave application? Reserved days will be refunded to your balance.')) {
+  // Cancel / Withdraw Application
+  const handleCancel = async (appId: string, withdraw = false) => {
+    const label = withdraw ? 'withdraw' : 'cancel';
+    if (!window.confirm(`Are you sure you want to ${label} this leave application? Reserved days will be refunded to your balance.`)) {
       return;
     }
     setActionError(null);
     setActionSuccess(null);
     try {
-      await leaveService.cancelApplication(appId);
-      setActionSuccess('Application cancelled successfully and balance reservation released.');
+      if (withdraw) {
+        await leaveService.withdrawApplication(appId);
+      } else {
+        await leaveService.cancelApplication(appId);
+      }
+      setActionSuccess(`Application ${withdraw ? 'withdrawn' : 'cancelled'} successfully and balance reservation released.`);
       loadApplications();
       loadBalances();
     } catch (err: any) {
-      setActionError(err.response?.data?.detail || 'Failed to cancel application.');
+      setActionError(err.response?.data?.detail || `Failed to ${label} application.`);
     }
   };
 
@@ -197,10 +209,11 @@ export const MyLeaveView: React.FC<MyLeaveViewProps> = ({
           </span>
         );
       case 'CANCELLED':
+      case 'WITHDRAWN':
         return (
           <span className="inline-flex items-center gap-1.5 rounded-full bg-slate-100 border border-slate-200 px-3 py-1 text-xs font-semibold text-slate-700">
             <X className="h-3.5 w-3.5 text-slate-500" />
-            Cancelled
+            {status === 'WITHDRAWN' ? 'Withdrawn' : 'Cancelled'}
           </span>
         );
       default:
@@ -235,7 +248,10 @@ export const MyLeaveView: React.FC<MyLeaveViewProps> = ({
         {/* Subview Navigation Pills */}
         <div className="inline-flex items-center p-1.5 bg-slate-200/70 rounded-2xl">
           <button
-            onClick={() => setActiveTab('applications')}
+            onClick={() => {
+              setActiveTab('applications');
+              navigate('/leave/my-requests');
+            }}
             className={`flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-bold transition ${
               activeTab === 'applications'
                 ? 'bg-white text-red-600 shadow-sm'
@@ -252,7 +268,10 @@ export const MyLeaveView: React.FC<MyLeaveViewProps> = ({
           </button>
 
           <button
-            onClick={() => setActiveTab('balances')}
+            onClick={() => {
+              setActiveTab('balances');
+              navigate('/leave/balance');
+            }}
             className={`flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-bold transition ${
               activeTab === 'balances'
                 ? 'bg-white text-red-600 shadow-sm'
@@ -417,11 +436,18 @@ export const MyLeaveView: React.FC<MyLeaveViewProps> = ({
                                   <span>Attach</span>
                                 </button>
                                 <button
-                                  onClick={() => handleCancel(app.id)}
+                                  onClick={() => handleCancel(app.id, false)}
                                   className="rounded-lg border border-red-200 px-2.5 py-1 font-semibold text-red-600 hover:bg-red-50 transition"
                                   title="Cancel Leave Application"
                                 >
                                   Cancel
+                                </button>
+                                <button
+                                  onClick={() => handleCancel(app.id, true)}
+                                  className="rounded-lg border border-slate-200 px-2.5 py-1 font-semibold text-slate-700 hover:bg-slate-100 transition"
+                                  title="Withdraw Leave Application"
+                                >
+                                  Withdraw
                                 </button>
                               </>
                             )}
@@ -434,6 +460,8 @@ export const MyLeaveView: React.FC<MyLeaveViewProps> = ({
               </div>
             )}
           </div>
+
+          <MyCoverageSection />
         </div>
       )}
 

@@ -69,9 +69,28 @@ async def get_approval_history(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
-    app = await db.get(LeaveApplication, application_id)
+    app_res = await db.execute(
+        select(LeaveApplication)
+        .options(selectinload(LeaveApplication.employee))
+        .where(LeaveApplication.id == application_id)
+    )
+    app = app_res.scalar_one_or_none()
     if not app:
         raise HTTPException(status_code=404, detail="Leave application not found")
+
+    if current_user.role != UserRole.ADMIN:
+        is_owner = bool(current_user.employee and app.employee_id == current_user.employee.id)
+        is_supervisor = bool(
+            current_user.role == UserRole.SUPERVISOR
+            and current_user.employee
+            and app.employee
+            and (
+                app.employee.supervisor_id == current_user.employee.id
+                or (current_user.employee.team_id and app.employee.team_id == current_user.employee.team_id)
+            )
+        )
+        if not (is_owner or is_supervisor):
+            raise HTTPException(status_code=403, detail="Access denied")
 
     stmt = select(LeaveApproval).where(
         LeaveApproval.application_id == application_id

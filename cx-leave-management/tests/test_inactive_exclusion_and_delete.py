@@ -74,14 +74,14 @@ async def test_inactive_staff_excluded_from_capacity_and_teams():
         assert emp2_res.status_code == 201
         emp2_id = emp2_res.json()["id"]
 
-        # Allocate current-year balances for both
-        target_year = date.today().year
-        alloc_res = await client.post("/api/v1/balances/allocate", json={"year": target_year}, headers=admin_headers)
-        assert alloc_res.status_code == 200
-
         # Employee 2 submits a leave request within the 30-day forecast horizon
         start_d = _next_monday(2)
         end_d = start_d + timedelta(days=2)
+
+        # Allocate balances for both current year and start_d's year (handles Dec -> Jan rollover)
+        for target_year in {date.today().year, start_d.year}:
+            alloc_res = await client.post("/api/v1/balances/allocate", json={"year": target_year}, headers=admin_headers)
+            assert alloc_res.status_code == 200
 
         login2 = await client.post("/api/v1/auth/login", data={
             "username": f"active2.{uid}@cxsystem.com",

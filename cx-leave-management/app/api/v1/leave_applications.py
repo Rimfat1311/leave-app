@@ -23,7 +23,11 @@ from app.schemas.leave import (
     LeaveApplicationCreate, LeaveApplicationResponse
 )
 from app.services.audit_service import log_audit_event
-from app.services.leave_service import calculate_working_days, submit_leave_application
+from app.services.leave_service import (
+    calculate_working_days,
+    cancel_or_withdraw_application,
+    submit_leave_application,
+)
 from app.services.storage_service import (
     load_document_bytes,
     read_and_validate_upload,
@@ -236,56 +240,29 @@ async def cancel_application(
     employee: Employee = Depends(get_current_employee),
     user: User = Depends(get_current_user)
 ):
-    app = await db.get(LeaveApplication, application_id)
-    if not app or app.employee_id != employee.id:
-        raise HTTPException(status_code=404, detail="Application not found")
-
-    if app.status not in [ApplicationStatus.SUBMITTED, ApplicationStatus.SUPERVISOR_APPROVED]:
-        raise HTTPException(status_code=400, detail="Cannot cancel application after final HR approval or already cancelled")
-
-    # Lock and release reserved pending days
-    if app.is_deferred_leave and app.deferred_ledger_id:
-        l_stmt = for_update(select(DeferredLeaveLedger).where(DeferredLeaveLedger.id == app.deferred_ledger_id), db)
-        ledger = (await db.execute(l_stmt)).scalar_one_or_none()
-        if ledger:
-            curr_pending = Decimal(str(ledger.pending_days or 0))
-            ledger.pending_days = max(Decimal("0.0"), curr_pending - Decimal(str(app.total_days)))
-    else:
-        target_year = app.start_date.year
-        bal_stmt = select(LeaveBalance).where(
-            LeaveBalance.employee_id == employee.id,
-            LeaveBalance.leave_type_id == app.leave_type_id,
-            LeaveBalance.year == target_year
-        )
-        bal_stmt = for_update(bal_stmt, db)
-        bal_res = await db.execute(bal_stmt)
-        balance = bal_res.scalar_one_or_none()
-
-        if balance:
-            curr_pending = Decimal(str(balance.pending_days or 0))
-            balance.pending_days = max(Decimal("0.0"), curr_pending - Decimal(str(app.total_days)))
-
-            reversal_txn = LeaveBalanceTransaction(
-                balance_id=balance.id,
-                transaction_type=TransactionType.REVERSAL,
-                days=app.total_days,
-                reason=f"Application {app.application_number} cancelled by employee",
-                reference_id=app.id,
-                performed_by=user.id
-            )
-            db.add(reversal_txn)
-
-    app.status = ApplicationStatus.CANCELLED
-
-    await log_audit_event(
-        db,
-        user.id,
-        "CANCEL_APPLICATION",
-        "LeaveApplication",
-        app.id,
-        {"application_number": app.application_number, "days_released": float(app.total_days)}
+    await cancel_or_withdraw_application(
+        db=db,
+        application_id=application_id,
+        employee=employee,
+        user=user,
+        target_status=ApplicationStatus.CANCELLED,
     )
-
-    await db.commit()
     return {"message": "Leave application cancelled successfully"}
+
+
+@router.post("/{application_id}/withdraw")
+async def withdraw_application(
+    application_id: UUID,
+    db: AsyncSession = Depends(get_db),
+    employee: Employee = Depends(get_current_employee),
+    user: User = Depends(get_current_user),
+):
+    await cancel_or_withdraw_application(
+        db=db,
+        application_id=application_id,
+        employee=employee,
+        user=user,
+        target_status=ApplicationStatus.WITHDRAWN,
+    )
+    return {"message": "Leave application withdrawn successfully"}
 

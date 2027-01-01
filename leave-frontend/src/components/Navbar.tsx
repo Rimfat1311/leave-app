@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
 import { Bell, CheckCheck, ChevronDown, KeyRound, LogOut, Mail, Menu, Moon, X } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { authService, leaveService } from '../services/api';
@@ -10,6 +11,7 @@ interface NavbarProps {
 
 export const Navbar: React.FC<NavbarProps> = ({ onToggleSidebar }) => {
   const { user, role, logout } = useAuth();
+  const navigate = useNavigate();
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
   const [unreadCount, setUnreadCount] = useState<number>(0);
   const [dropdownOpen, setDropdownOpen] = useState<boolean>(false);
@@ -227,7 +229,13 @@ export const Navbar: React.FC<NavbarProps> = ({ onToggleSidebar }) => {
                   notifications.map((n) => (
                     <div
                       key={n.id}
-                      onClick={() => !n.is_read && handleMarkRead(n.id)}
+                      onClick={() => {
+                        if (!n.is_read) handleMarkRead(n.id);
+                        if (n.link_url) {
+                          setDropdownOpen(false);
+                          navigate(n.link_url === '/leave-management' ? '/management/approvals' : n.link_url);
+                        }
+                      }}
                       className={`p-3.5 text-xs transition cursor-pointer ${
                         n.is_read ? 'bg-white hover:bg-slate-50' : 'bg-red-50/40 hover:bg-red-50/70'
                       }`}
@@ -260,7 +268,14 @@ export const Navbar: React.FC<NavbarProps> = ({ onToggleSidebar }) => {
 
         <div className="h-6 w-px bg-slate-200 hidden sm:block" />
 
-        {/* User Identity Pill & Change Password Trigger */}
+        {/* User Identity Pill & Profile/Change Password Links */}
+        <Link
+          to="/profile"
+          title="My Profile"
+          className="hidden sm:flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-semibold text-slate-600 hover:bg-slate-100 hover:text-slate-900 transition"
+        >
+          <span>Profile</span>
+        </Link>
         <button
           type="button"
           onClick={() => {

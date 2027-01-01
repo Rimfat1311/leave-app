@@ -1,4 +1,5 @@
 from collections.abc import AsyncGenerator
+from sqlalchemy import event
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import DeclarativeBase
 from app.core.config import settings
@@ -7,7 +8,11 @@ db_url, db_connect_args = settings.get_async_db_config()
 is_sqlite = db_url.startswith("sqlite")
 
 engine_kwargs: dict = {"echo": False, "pool_pre_ping": True}
-if db_connect_args:
+if is_sqlite:
+    merged_connect_args = dict(db_connect_args or {})
+    merged_connect_args.setdefault("timeout", 30)
+    engine_kwargs["connect_args"] = merged_connect_args
+elif db_connect_args:
     engine_kwargs["connect_args"] = db_connect_args
 if not is_sqlite:
     engine_kwargs.update({
@@ -20,6 +25,15 @@ engine = create_async_engine(
     db_url,
     **engine_kwargs,
 )
+
+if is_sqlite:
+    @event.listens_for(engine.sync_engine, "connect")
+    def _configure_sqlite_pragmas(dbapi_connection, _connection_record):
+        cursor = dbapi_connection.cursor()
+        cursor.execute("PRAGMA journal_mode=WAL")
+        cursor.execute("PRAGMA busy_timeout=30000")
+        cursor.execute("PRAGMA foreign_keys=ON")
+        cursor.close()
 
 AsyncSessionLocal = async_sessionmaker(
     bind=engine,

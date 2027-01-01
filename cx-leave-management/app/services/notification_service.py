@@ -1,6 +1,7 @@
 import asyncio
 import base64
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
+import html
 import logging
 import smtplib
 import time
@@ -14,7 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.core.config import settings
-from app.models.enums import UserRole
+from app.models.enums import ApplicationStatus, UserRole
 from app.models.models import Employee, LeaveApplication, Notification, Team, User
 from app.services.audit_service import log_audit_event
 
@@ -478,7 +479,7 @@ Applicant Acknowledgment:
 The employee has acknowledged that the team has reached capacity on these dates and has requested special supervisor operational review.
 
 To review and act on this application, visit the Approvals Queue:
-{settings.FRONTEND_URL}/leave-management
+{settings.FRONTEND_URL}/management/approvals
 
 HBM Business Continuity System
 """
@@ -491,7 +492,7 @@ HBM Business Continuity System
             title="Capacity Exception Request",
             message=f"{employee.first_name} {employee.last_name} ({team_name}) submitted leave ({application.application_number}) overlapping team capacity limits.",
             notification_type="CAPACITY_WARNING_SUBMITTED",
-            link_url="/leave-management",
+            link_url="/management/approvals",
             email_recipient=recipient.email,
             email_sent=email_delivered
         )
@@ -530,11 +531,13 @@ async def notify_approvers_of_leave_submission(
             recipients_to_notify.append(admin)
             seen_ids.add(admin.id)
 
-    portal_url = (settings.FRONTEND_URL or "").strip().rstrip("/")
-    subject = f"[Leave Request] {employee.first_name} {employee.last_name} ({team_name}) - {application.application_number}"
+    portal_url = (settings.FRONTEND_URL or "http://localhost:3000").strip().rstrip("/")
+    approvals_url = f"{portal_url}/management/approvals"
+    full_name = f"{employee.first_name} {employee.last_name}".strip()
+    subject = f"[Leave Request] {full_name} ({team_name}) - {application.application_number}"
     body_text = f"""Attention Supervisor / HR Administrator,
 
-Employee {employee.first_name} {employee.last_name} ({employee.employee_code}) from '{team_name}' has submitted a new leave application:
+Employee {full_name} ({employee.employee_code}) from '{team_name}' has submitted a new leave application:
 
 - Application Number: {application.application_number}
 - Leave Category: {leave_type_name}
@@ -542,23 +545,50 @@ Employee {employee.first_name} {employee.last_name} ({employee.employee_code}) f
 - Reason: {application.reason}
 
 To review and act on this application, visit the Approvals Queue:
-{portal_url}/leave-management
+{approvals_url}
 
 HBM Leave Management System
 """
+    body_html = _render_hbm_email_html(
+        title="New Leave Application Submitted",
+        intro=f"{full_name} ({employee.employee_code}) from '{team_name}' submitted a leave request awaiting review.",
+        rows=[
+            ("Application #", application.application_number),
+            ("Employee Name", full_name),
+            ("Leave Type", leave_type_name),
+            ("Start Date", str(application.start_date)),
+            ("End Date", str(application.end_date)),
+            ("Working Days", str(application.total_days)),
+            ("Reason", application.reason),
+        ],
+        cta_label="Review Approvals Queue",
+        cta_url=approvals_url,
+    )
 
+    notif_title = f"New Leave Application: {application.application_number}"
     for recipient in recipients_to_notify:
-        email_delivered = await send_email_async(recipient.email, subject, body_text)
+        already = (
+            await db.execute(
+                select(Notification.id).where(
+                    Notification.user_id == recipient.id,
+                    Notification.notification_type == "LEAVE_SUBMITTED",
+                    Notification.title == notif_title,
+                ).limit(1)
+            )
+        ).scalar_one_or_none()
+        if already:
+            continue
+        email_delivered = await send_email_async(recipient.email, subject, body_text, body_html=body_html)
         await create_in_app_notification(
             db=db,
             user_id=recipient.id,
-            title="New Leave Application Submitted",
+            title=notif_title,
             message=(
-                f"{employee.first_name} {employee.last_name} ({team_name}) submitted "
+                f"{full_name} ({team_name}) submitted "
                 f"{leave_type_name} ({application.application_number}) for {application.start_date} to {application.end_date}."
             ),
             notification_type="LEAVE_SUBMITTED",
-            link_url="/leave-management",
+            link_url="/management/approvals",
             email_recipient=recipient.email,
             email_sent=email_delivered,
         )
@@ -604,7 +634,7 @@ Mandatory Business Continuity Justification:
 This exception has been recorded in the permanent audit trail.
 
 View details in Leave Management:
-{settings.FRONTEND_URL}/leave-management
+{settings.FRONTEND_URL}/management/approvals
 
 HBM Audit & Governance Service
 """
@@ -617,7 +647,7 @@ HBM Audit & Governance Service
             title="Capacity Override Authorized",
             message=f"{approver.email} authorized a capacity override for {emp_name} ({team_name}). Justification: '{justification}'.",
             notification_type="CAPACITY_OVERRIDE_AUTHORIZED",
-            link_url="/leave-management",
+            link_url="/management/approvals",
             email_recipient=admin.email,
             email_sent=email_delivered
         )
@@ -676,7 +706,7 @@ Recommended Action:
 Review upcoming shift schedules, verify cross-skilling coverage, or arrange temporary shift swaps before leaves commence.
 
 View Live Forecast in Portal:
-{settings.FRONTEND_URL}/leave-management
+{settings.FRONTEND_URL}/management/approvals
 
 HBM Workforce Planning & Predictive Operations
 """
@@ -699,7 +729,7 @@ HBM Workforce Planning & Predictive Operations
             title="30-Day Staffing Shortage Alert",
             message=f"Predictive engine detected {forecast['total_shortages_count']} prospective shortage dates across CX teams.",
             notification_type="SHORTAGE_FORECAST_DIGEST",
-            link_url="/leave-management",
+            link_url="/management/approvals",
             email_recipient=admin.email,
             email_sent=email_delivered
         )
@@ -742,3 +772,440 @@ async def start_forecast_digest_worker() -> None:
         except Exception as e:
             logger.error("Error in weekly 30-day forecast digest worker: %s", e)
         await asyncio.sleep(weekly_interval_seconds)
+
+
+def _render_hbm_email_html(title: str, intro: str, rows: list[tuple[str, str]], cta_label: str, cta_url: str) -> str:
+    safe_title = html.escape(title)
+    safe_intro = html.escape(intro)
+    safe_cta_label = html.escape(cta_label)
+    safe_cta_url = html.escape(cta_url, quote=True)
+    rows_html = "".join(
+        f'<tr><td style="padding:8px 12px;border-bottom:1px solid #e2e8f0;color:#64748b;font-weight:600;width:38%;">{html.escape(k)}</td>'
+        f'<td style="padding:8px 12px;border-bottom:1px solid #e2e8f0;color:#0f172a;">{html.escape(v)}</td></tr>'
+        for k, v in rows
+    )
+    return f"""<!DOCTYPE html>
+<html>
+<body style="margin:0;padding:24px;background-color:#f8fafc;font-family:Segoe UI,Arial,sans-serif;color:#0f172a;">
+  <div style="max-width:600px;margin:0 auto;background:#ffffff;border:1px solid #e2e8f0;border-radius:12px;overflow:hidden;">
+    <div style="background:#b91c1c;color:#ffffff;padding:18px 24px;">
+      <div style="font-size:12px;letter-spacing:0.08em;text-transform:uppercase;opacity:0.9;">HBM Customer Experience</div>
+      <h2 style="margin:4px 0 0;font-size:18px;">{safe_title}</h2>
+    </div>
+    <div style="padding:24px;">
+      <p style="margin:0 0 16px;font-size:14px;line-height:1.5;color:#334155;">{safe_intro}</p>
+      <table style="width:100%;border-collapse:collapse;font-size:13px;margin-bottom:20px;background:#f8fafc;border-radius:8px;overflow:hidden;">
+        {rows_html}
+      </table>
+      <a href="{safe_cta_url}" style="display:inline-block;background:#b91c1c;color:#ffffff;text-decoration:none;padding:10px 18px;border-radius:8px;font-weight:600;font-size:13px;">{safe_cta_label}</a>
+    </div>
+    <div style="padding:14px 24px;background:#f1f5f9;font-size:12px;color:#64748b;">
+      HBM Contact Center Leave Management System
+    </div>
+  </div>
+</body>
+</html>"""
+
+
+async def notify_leave_decision(
+    db: AsyncSession,
+    application: LeaveApplication,
+    employee: Employee,
+    decision_label: str,
+    decision_maker_name: str,
+    leave_type_name: str,
+    remarks: Optional[str] = None,
+) -> bool:
+    """
+    Sends an HTML + plain-text email and records an in-app notification for leave approval/forwarding/rejection.
+    Idempotent per (user_id, title, notification_type) within a short window; failures never raise.
+    """
+    try:
+        emp_user = await db.get(User, employee.user_id)
+        if not emp_user or not emp_user.email:
+            return False
+
+        notif_type = f"LEAVE_DECISION_{application.status.value}"
+        title = f"Leave {decision_label}: {application.application_number}"
+
+        existing = (
+            await db.execute(
+                select(Notification.id).where(
+                    Notification.user_id == emp_user.id,
+                    Notification.notification_type == notif_type,
+                    Notification.title == title,
+                ).limit(1)
+            )
+        ).scalar_one_or_none()
+        if existing:
+            return False
+
+        portal_base = (settings.FRONTEND_URL or "http://localhost:3000").strip().rstrip("/")
+        app_link = f"{portal_base}/leave/my-requests"
+        full_name = f"{employee.first_name} {employee.last_name}".strip()
+        remarks_text = (remarks or "").strip() or "None provided"
+
+        subject = f"[HBM Leave] {application.application_number} — {decision_label}"
+        body_text = (
+            f"Hello {full_name},\n\n"
+            f"Your leave application ({application.application_number}) has an update: {decision_label}.\n\n"
+            f"- Employee: {full_name}\n"
+            f"- Leave Type: {leave_type_name}\n"
+            f"- Start Date: {application.start_date}\n"
+            f"- End Date: {application.end_date}\n"
+            f"- Working Days: {application.total_days}\n"
+            f"- Decision: {decision_label}\n"
+            f"- Decision Maker: {decision_maker_name}\n"
+            f"- Remarks / Reason: {remarks_text}\n\n"
+            f"View your application: {app_link}\n"
+        )
+        body_html = _render_hbm_email_html(
+            title=f"Leave Application {decision_label}",
+            intro=f"Hello {full_name}, your leave application {application.application_number} has been updated.",
+            rows=[
+                ("Employee Name", full_name),
+                ("Leave Type", leave_type_name),
+                ("Start Date", str(application.start_date)),
+                ("End Date", str(application.end_date)),
+                ("Working Days", str(application.total_days)),
+                ("Decision", decision_label),
+                ("Decision Maker", decision_maker_name),
+                ("Remarks / Reason", remarks_text),
+            ],
+            cta_label="View Application",
+            cta_url=app_link,
+        )
+
+        delivered = await send_email_async(emp_user.email, subject, body_text, body_html=body_html)
+        await create_in_app_notification(
+            db=db,
+            user_id=emp_user.id,
+            title=title,
+            message=f"Your {leave_type_name} request ({application.start_date} to {application.end_date}) is now {decision_label}.",
+            notification_type=notif_type,
+            link_url="/leave/my-requests",
+            email_recipient=emp_user.email,
+            email_sent=delivered,
+        )
+
+        # If forwarded by Supervisor to HR Admin, also notify active HR Admins idempotently
+        if decision_label.upper().startswith("FORWARDED"):
+            admin_res = await db.execute(
+                select(User).where(User.role == UserRole.ADMIN, User.is_active.is_(True))
+            )
+            hr_url = f"{portal_base}/management/approvals"
+            hr_title = f"HR Authorization Required: {application.application_number}"
+            adm_subject = f"[HR Action Required] {application.application_number} — {full_name}"
+            adm_text = (
+                f"Supervisor {decision_maker_name} approved {full_name}'s {leave_type_name} request "
+                f"({application.start_date} to {application.end_date}, {application.total_days} days). "
+                f"Final HR authorization is now required: {hr_url}\n"
+            )
+            adm_html = _render_hbm_email_html(
+                title="HR Authorization Required",
+                intro=f"Supervisor {decision_maker_name} approved {full_name}'s request and forwarded it for final HR authorization.",
+                rows=[
+                    ("Application #", application.application_number),
+                    ("Employee Name", full_name),
+                    ("Leave Type", leave_type_name),
+                    ("Dates", f"{application.start_date} to {application.end_date}"),
+                    ("Working Days", str(application.total_days)),
+                    ("Supervisor Remarks", remarks_text),
+                ],
+                cta_label="Open Approvals Queue",
+                cta_url=hr_url,
+            )
+            for adm in admin_res.scalars().all():
+                hr_already = (
+                    await db.execute(
+                        select(Notification.id).where(
+                            Notification.user_id == adm.id,
+                            Notification.notification_type == "LEAVE_HR_ACTION_REQUIRED",
+                            Notification.title == hr_title,
+                        ).limit(1)
+                    )
+                ).scalar_one_or_none()
+                if hr_already:
+                    continue
+                adm_sent = await send_email_async(adm.email, adm_subject, adm_text, body_html=adm_html)
+                await create_in_app_notification(
+                    db=db,
+                    user_id=adm.id,
+                    title=hr_title,
+                    message=f"{full_name}'s {leave_type_name} ({application.start_date} to {application.end_date}) awaits final HR authorization.",
+                    notification_type="LEAVE_HR_ACTION_REQUIRED",
+                    link_url="/management/approvals",
+                    email_recipient=adm.email,
+                    email_sent=adm_sent,
+                )
+
+        return delivered
+    except Exception as exc:
+        logger.warning("Decision notification failed cleanly for %s: %s", application.application_number, type(exc).__name__)
+        return False
+
+
+async def notify_leave_cancelled(
+    db: AsyncSession,
+    application: LeaveApplication,
+    employee: Employee,
+    leave_type_name: str,
+    action_label: str = "Cancelled",
+) -> bool:
+    """Notifies employee (and assigned supervisor if any) when a leave application is cancelled or withdrawn."""
+    try:
+        emp_user = await db.get(User, employee.user_id)
+        portal_base = (settings.FRONTEND_URL or "http://localhost:3000").strip().rstrip("/")
+        app_link = f"{portal_base}/leave/my-requests"
+        full_name = f"{employee.first_name} {employee.last_name}".strip()
+        delivered = False
+        notif_type = f"LEAVE_{action_label.upper()}"
+        notif_title = f"Leave {action_label}: {application.application_number}"
+
+        if emp_user and emp_user.email:
+            already = (
+                await db.execute(
+                    select(Notification.id).where(
+                        Notification.user_id == emp_user.id,
+                        Notification.notification_type == notif_type,
+                        Notification.title == notif_title,
+                    ).limit(1)
+                )
+            ).scalar_one_or_none()
+            if not already:
+                subject = f"[HBM Leave] {application.application_number} — {action_label}"
+                body_text = (
+                    f"Hello {full_name},\n\n"
+                    f"Your leave application ({application.application_number}) for {leave_type_name} "
+                    f"({application.start_date} to {application.end_date}, {application.total_days} working days) "
+                    f"has been {action_label.lower()} and reserved days have been released.\n\n"
+                    f"View requests: {app_link}\n"
+                )
+                body_html = _render_hbm_email_html(
+                    title=f"Leave Application {action_label}",
+                    intro=f"Hello {full_name}, your leave request has been {action_label.lower()} and reserved days released.",
+                    rows=[
+                        ("Application #", application.application_number),
+                        ("Leave Type", leave_type_name),
+                        ("Dates", f"{application.start_date} to {application.end_date}"),
+                        ("Working Days Released", str(application.total_days)),
+                    ],
+                    cta_label="View My Requests",
+                    cta_url=app_link,
+                )
+                delivered = await send_email_async(emp_user.email, subject, body_text, body_html=body_html)
+                await create_in_app_notification(
+                    db=db,
+                    user_id=emp_user.id,
+                    title=notif_title,
+                    message=f"Your {leave_type_name} request ({application.application_number}) was {action_label.lower()}.",
+                    notification_type=notif_type,
+                    link_url="/leave/my-requests",
+                    email_recipient=emp_user.email,
+                    email_sent=delivered,
+                )
+
+        if employee.supervisor_id:
+            sup_emp = await db.get(Employee, employee.supervisor_id)
+            if sup_emp:
+                sup_user = await db.get(User, sup_emp.user_id)
+                if sup_user and sup_user.email:
+                    sup_already = (
+                        await db.execute(
+                            select(Notification.id).where(
+                                Notification.user_id == sup_user.id,
+                                Notification.notification_type == notif_type,
+                                Notification.title == notif_title,
+                            ).limit(1)
+                        )
+                    ).scalar_one_or_none()
+                    if not sup_already:
+                        sup_sent = await send_email_async(
+                            sup_user.email,
+                            f"[HBM Leave] {application.application_number} {action_label} by {full_name}",
+                            f"{full_name} {action_label.lower()} leave application {application.application_number} ({application.start_date} to {application.end_date}).",
+                        )
+                        await create_in_app_notification(
+                            db=db,
+                            user_id=sup_user.id,
+                            title=notif_title,
+                            message=f"{full_name} {action_label.lower()} {leave_type_name} ({application.application_number}).",
+                            notification_type=notif_type,
+                            link_url="/management/approvals",
+                            email_recipient=sup_user.email,
+                            email_sent=sup_sent,
+                        )
+        return delivered
+    except Exception as exc:
+        logger.warning("Cancellation/withdrawal notification failed cleanly for %s: %s", application.application_number, type(exc).__name__)
+        return False
+
+
+async def notify_balance_adjusted(
+    db: AsyncSession,
+    employee: Employee,
+    leave_type_name: str,
+    year: int,
+    days_delta: float,
+    new_remaining: float,
+    reason: str,
+) -> bool:
+    """Notifies an employee when an HR Admin adjusts their leave balance."""
+    try:
+        emp_user = await db.get(User, employee.user_id)
+        if not emp_user or not emp_user.email:
+            return False
+        portal_base = (settings.FRONTEND_URL or "http://localhost:3000").strip().rstrip("/")
+        balance_link = f"{portal_base}/leave/balance"
+        full_name = f"{employee.first_name} {employee.last_name}".strip()
+        sign_str = f"+{days_delta}" if days_delta > 0 else str(days_delta)
+        subject = f"[HBM Leave] Leave Balance Adjusted ({leave_type_name} {year})"
+        body_text = (
+            f"Hello {full_name},\n\n"
+            f"HR Administration has adjusted your {year} {leave_type_name} balance by {sign_str} day(s).\n"
+            f"New Remaining Balance: {new_remaining} day(s)\n"
+            f"Reason: {reason}\n\n"
+            f"View your leave balances: {balance_link}\n"
+        )
+        body_html = _render_hbm_email_html(
+            title="Leave Balance Updated",
+            intro=f"Hello {full_name}, your {year} leave balance was updated by HR Administration.",
+            rows=[
+                ("Leave Type", leave_type_name),
+                ("Year", str(year)),
+                ("Adjustment", f"{sign_str} day(s)"),
+                ("New Remaining Balance", f"{new_remaining} day(s)"),
+                ("Reason", reason),
+            ],
+            cta_label="View Leave Balance",
+            cta_url=balance_link,
+        )
+        delivered = await send_email_async(emp_user.email, subject, body_text, body_html=body_html)
+        await create_in_app_notification(
+            db=db,
+            user_id=emp_user.id,
+            title=f"Leave Balance Adjusted ({leave_type_name})",
+            message=f"Adjustment of {sign_str} day(s) applied for {year}. New remaining: {new_remaining} day(s).",
+            notification_type="BALANCE_ADJUSTMENT",
+            link_url="/leave/balance",
+            email_recipient=emp_user.email,
+            email_sent=delivered,
+        )
+        return delivered
+    except Exception as exc:
+        logger.warning("Balance adjustment notification failed cleanly: %s", type(exc).__name__)
+        return False
+
+
+async def send_password_reset_email(
+    recipient_email: str,
+    full_name: str,
+    reset_url: str,
+    expires_minutes: int = 30,
+) -> bool:
+    """Dispatches a password reset email without logging the reset token."""
+    subject = "[HBM Leave] Password Reset Request"
+    body_text = (
+        f"Hello {full_name},\n\n"
+        f"We received a request to reset your HBM Contact Center Leave Management password.\n"
+        f"This link expires in {expires_minutes} minutes and can only be used once:\n\n"
+        f"{reset_url}\n\n"
+        f"If you did not request this change, you can safely ignore this email.\n"
+    )
+    body_html = _render_hbm_email_html(
+        title="Password Reset Request",
+        intro=f"Hello {full_name}, click the button below to set a new password. This link expires in {expires_minutes} minutes and can only be used once.",
+        rows=[
+            ("Account", recipient_email),
+            ("Link Validity", f"{expires_minutes} minutes (single use)"),
+        ],
+        cta_label="Reset Password",
+        cta_url=reset_url,
+    )
+    return await send_email_async(recipient_email, subject, body_text, body_html=body_html)
+
+
+async def send_upcoming_leave_reminders(
+    db: AsyncSession,
+    as_of_date: Optional[date] = None,
+    days_ahead: int = 2,
+) -> Dict[str, int]:
+    """
+    Sends idempotent reminder emails for approved leaves starting within [today + 1, today + days_ahead].
+    """
+    today = as_of_date or date.today()
+    window_start = today + timedelta(days=1)
+    window_end = today + timedelta(days=max(1, days_ahead))
+    stmt = (
+        select(LeaveApplication)
+        .options(selectinload(LeaveApplication.employee).selectinload(Employee.user), selectinload(LeaveApplication.leave_type))
+        .where(
+            LeaveApplication.status == ApplicationStatus.ADMIN_APPROVED,
+            LeaveApplication.start_date >= window_start,
+            LeaveApplication.start_date <= window_end,
+        )
+    )
+    apps = (await db.execute(stmt)).scalars().all()
+    portal_base = (settings.FRONTEND_URL or "http://localhost:3000").strip().rstrip("/")
+    sent_count = 0
+    skipped_count = 0
+
+    for app_row in apps:
+        emp = app_row.employee
+        if not emp or not emp.user or not emp.user.is_active or not emp.user.email:
+            skipped_count += 1
+            continue
+        title = f"Upcoming Leave Reminder: {app_row.application_number}"
+        already = (
+            await db.execute(
+                select(Notification.id).where(
+                    Notification.user_id == emp.user.id,
+                    Notification.notification_type == "LEAVE_APPROACHING",
+                    Notification.title == title,
+                ).limit(1)
+            )
+        ).scalar_one_or_none()
+        if already:
+            skipped_count += 1
+            continue
+
+        leave_type_name = app_row.leave_type.name if app_row.leave_type else "Leave"
+        full_name = f"{emp.first_name} {emp.last_name}".strip()
+        app_link = f"{portal_base}/leave/my-requests"
+        days_until = (app_row.start_date - today).days
+        subject = f"[Reminder] Upcoming {leave_type_name} starts in {days_until} day(s) ({app_row.start_date})"
+        body_text = (
+            f"Hello {full_name},\n\n"
+            f"Your approved {leave_type_name} ({app_row.application_number}) starts on {app_row.start_date} "
+            f"through {app_row.end_date} ({app_row.total_days} working days).\n"
+            f"Please ensure your handover checklist and relief coverage are finalized.\n\n"
+            f"View details: {app_link}\n"
+        )
+        body_html = _render_hbm_email_html(
+            title="Upcoming Leave Reminder",
+            intro=f"Hello {full_name}, your approved leave starts in {days_until} day(s). Please complete any pending handover items.",
+            rows=[
+                ("Application #", app_row.application_number),
+                ("Leave Type", leave_type_name),
+                ("Start Date", str(app_row.start_date)),
+                ("End Date", str(app_row.end_date)),
+                ("Working Days", str(app_row.total_days)),
+            ],
+            cta_label="View Leave & Handover",
+            cta_url=app_link,
+        )
+        delivered = await send_email_async(emp.user.email, subject, body_text, body_html=body_html)
+        await create_in_app_notification(
+            db=db,
+            user_id=emp.user.id,
+            title=title,
+            message=f"Approved {leave_type_name} ({app_row.start_date} to {app_row.end_date}) begins in {days_until} day(s).",
+            notification_type="LEAVE_APPROACHING",
+            link_url="/leave/my-requests",
+            email_recipient=emp.user.email,
+            email_sent=delivered,
+        )
+        sent_count += 1 if delivered else 0
+
+    await db.commit()
+    return {"sent": sent_count, "skipped": skipped_count}

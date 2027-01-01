@@ -74,3 +74,12 @@ class DeferredLedgerStatus(str, enum.Enum):
     EXPIRED = "EXPIRED"
 
 
+class CoverageStatus(str, enum.Enum):
+    PENDING_ASSIGNMENT = "PENDING_ASSIGNMENT"
+    ASSIGNED = "ASSIGNED"
+    ACCEPTED = "ACCEPTED"
+    DECLINED = "DECLINED"
+    COMPLETED = "COMPLETED"
+    CANCELLED = "CANCELLED"
+
+

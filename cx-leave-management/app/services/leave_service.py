@@ -3,7 +3,7 @@ from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from uuid import UUID
 from fastapi import HTTPException, status
-from sqlalchemy import and_, or_, select
+from sqlalchemy import and_, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 from app.core.database import for_update
@@ -103,7 +103,8 @@ async def submit_leave_application(
             detail="The selected date range contains no working days (all weekends or public holidays)"
         )
 
-    # 3. Check for overlaps
+    # 3. Lock Employee row to serialize concurrent submissions from the same employee, then check overlaps
+    await db.execute(for_update(select(Employee).where(Employee.id == employee.id), db))
     await check_overlapping_leave(db, employee.id, start_date, end_date)
 
     # 4. Check & Lock Balance (ordinary LeaveBalance OR separate DeferredLeaveLedger)
@@ -225,6 +226,9 @@ async def submit_leave_application(
         application.id, {"days": float(working_days), "app_no": app_number}
     )
 
+    from app.services.coverage_service import ensure_coverage_for_application
+    await ensure_coverage_for_application(db, application, employee, created_by=current_user.id)
+
     # Notify supervisor & HR admins immediately on submission (without duplicating capacity-warning alerts)
     if capacity_warning:
         from app.services.notification_service import notify_supervisor_of_capacity_warning
@@ -256,11 +260,14 @@ async def process_approval_action(
     override_capacity: bool = False,
     override_justification: str | None = None
 ) -> LeaveApplication:
-    # Fetch application with approvals and leave type
-    stmt = select(LeaveApplication).where(LeaveApplication.id == application_id).options(
-        selectinload(LeaveApplication.approvals),
-        selectinload(LeaveApplication.leave_type),
-        selectinload(LeaveApplication.employee)
+    # Lock application row first so concurrent approvals/rejections cannot race
+    stmt = for_update(
+        select(LeaveApplication).where(LeaveApplication.id == application_id).options(
+            selectinload(LeaveApplication.approvals),
+            selectinload(LeaveApplication.leave_type),
+            selectinload(LeaveApplication.employee)
+        ),
+        db,
     )
     result = await db.execute(stmt)
     app = result.scalar_one_or_none()
@@ -271,7 +278,9 @@ async def process_approval_action(
     if app.status not in [ApplicationStatus.SUBMITTED, ApplicationStatus.SUPERVISOR_APPROVED]:
         raise HTTPException(status_code=400, detail=f"Cannot act on application in state: {app.status.value}")
 
-    approver_employee = approver_user.employee
+    approver_employee = (
+        await db.execute(select(Employee).where(Employee.user_id == approver_user.id))
+    ).scalar_one_or_none()
 
     # Lock Leave Balance or Deferred Ledger for accurate transaction processing
     balance = None
@@ -302,9 +311,30 @@ async def process_approval_action(
 
     # REJECTION FLOW
     if action == ApprovalStatus.REJECTED:
+        if app.status == ApplicationStatus.SUBMITTED:
+            is_supervisor = (approver_employee and app.employee and app.employee.supervisor_id == approver_employee.id)
+            is_admin = (approver_user.role == UserRole.ADMIN)
+            if not (is_supervisor or is_admin):
+                raise HTTPException(status_code=403, detail="You are not authorized to reject this application")
+        elif app.status == ApplicationStatus.SUPERVISOR_APPROVED:
+            if approver_user.role != UserRole.ADMIN:
+                raise HTTPException(status_code=403, detail="Only Admins can reject after supervisor approval")
+
         if not comments:
             raise HTTPException(status_code=400, detail="Rejection comment is required")
 
+        expected_status = app.status
+        claim_res = await db.execute(
+            update(LeaveApplication)
+            .where(LeaveApplication.id == app.id, LeaveApplication.status == expected_status)
+            .values(status=ApplicationStatus.REJECTED, rejection_reason=comments)
+        )
+        if claim_res.rowcount == 0:
+            await db.rollback()
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="This leave application has already been processed by another reviewer.",
+            )
         app.status = ApplicationStatus.REJECTED
         app.rejection_reason = comments
 
@@ -333,6 +363,9 @@ async def process_approval_action(
                 stage.comments = comments
                 stage.actioned_at = datetime.now(timezone.utc)
 
+        from app.services.coverage_service import cancel_coverage_for_application
+        await cancel_coverage_for_application(db, app.id)
+
         await log_audit_event(
             db,
             approver_user.id,
@@ -346,28 +379,67 @@ async def process_approval_action(
             }
         )
         await db.commit()
+
+        from app.services.notification_service import notify_leave_decision
+        maker_name = (
+            f"{approver_employee.first_name} {approver_employee.last_name}".strip()
+            if approver_employee else approver_user.email
+        )
+        await notify_leave_decision(
+            db=db,
+            application=app,
+            employee=app.employee,
+            decision_label="Rejected",
+            decision_maker_name=maker_name,
+            leave_type_name=app.leave_type.name if app.leave_type else "Leave",
+            remarks=comments,
+        )
+        await db.commit()
         return app
 
     # APPROVAL FLOW
     if action == ApprovalStatus.APPROVED:
-        # Atomic team capacity validation under database lock
-        from app.services.capacity_service import validate_approval_capacity_with_lock
-        await validate_approval_capacity_with_lock(
-            db=db,
-            application=app,
-            approver_user=approver_user,
-            override=override_capacity,
-            justification=override_justification
-        )
+        expected_status = app.status
 
         # Stage 1: Supervisor Approval
-        if app.status == ApplicationStatus.SUBMITTED:
+        if expected_status == ApplicationStatus.SUBMITTED:
             # Check permission: Approver must be the assigned supervisor or an Admin
             is_supervisor = (approver_employee and app.employee.supervisor_id == approver_employee.id)
             is_admin = (approver_user.role == UserRole.ADMIN)
 
             if not (is_supervisor or is_admin):
                 raise HTTPException(status_code=403, detail="You are not authorized to approve as supervisor")
+
+            next_status = (
+                ApplicationStatus.SUPERVISOR_APPROVED
+                if app.leave_type.requires_admin_final_approval
+                else ApplicationStatus.ADMIN_APPROVED
+            )
+            claim_res = await db.execute(
+                update(LeaveApplication)
+                .where(LeaveApplication.id == app.id, LeaveApplication.status == expected_status)
+                .values(status=next_status)
+            )
+            if claim_res.rowcount == 0:
+                await db.rollback()
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="This leave application has already been processed by another reviewer.",
+                )
+
+            # Atomic team capacity validation under database lock AFTER role & claim checks
+            from app.services.capacity_service import validate_approval_capacity_with_lock
+            try:
+                await validate_approval_capacity_with_lock(
+                    db=db,
+                    application=app,
+                    approver_user=approver_user,
+                    override=override_capacity,
+                    justification=override_justification
+                )
+            except HTTPException:
+                await db.rollback()
+                raise
 
             # Update supervisor approval record
             found_stage = False
@@ -389,12 +461,9 @@ async def process_approval_action(
                 )
                 db.add(stage_ticket)
 
-            # Check if this leave requires Admin approval or can finalize
-            if app.leave_type.requires_admin_final_approval:
-                app.status = ApplicationStatus.SUPERVISOR_APPROVED
-            else:
+            app.status = next_status
+            if next_status == ApplicationStatus.ADMIN_APPROVED:
                 # Direct approval: Finalize deduction
-                app.status = ApplicationStatus.ADMIN_APPROVED
                 if deferred_ledger is not None:
                     curr_pending = Decimal(str(deferred_ledger.pending_days or 0))
                     curr_used = Decimal(str(deferred_ledger.used_days or 0))
@@ -418,9 +487,34 @@ async def process_approval_action(
                     db.add(deduction_txn)
 
         # Stage 2: Admin Final Approval
-        elif app.status == ApplicationStatus.SUPERVISOR_APPROVED:
+        elif expected_status == ApplicationStatus.SUPERVISOR_APPROVED:
             if approver_user.role != UserRole.ADMIN:
                 raise HTTPException(status_code=403, detail="Only Admins can perform final leave authorization")
+
+            claim_res = await db.execute(
+                update(LeaveApplication)
+                .where(LeaveApplication.id == app.id, LeaveApplication.status == expected_status)
+                .values(status=ApplicationStatus.ADMIN_APPROVED)
+            )
+            if claim_res.rowcount == 0:
+                await db.rollback()
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="This leave application has already been processed by another reviewer.",
+                )
+
+            from app.services.capacity_service import validate_approval_capacity_with_lock
+            try:
+                await validate_approval_capacity_with_lock(
+                    db=db,
+                    application=app,
+                    approver_user=approver_user,
+                    override=override_capacity,
+                    justification=override_justification
+                )
+            except HTTPException:
+                await db.rollback()
+                raise
 
             app.status = ApplicationStatus.ADMIN_APPROVED
             # Exactly once deduction
@@ -469,6 +563,26 @@ async def process_approval_action(
                 "status": app.status.value,
                 "days": float(app.total_days),
             }
+        )
+        await db.commit()
+
+        from app.services.notification_service import notify_leave_decision
+        maker_name = (
+            f"{approver_employee.first_name} {approver_employee.last_name}".strip()
+            if approver_employee else approver_user.email
+        )
+        decision_label = (
+            "Approved" if app.status == ApplicationStatus.ADMIN_APPROVED
+            else "Forwarded to HR Admin (Supervisor Approved)"
+        )
+        await notify_leave_decision(
+            db=db,
+            application=app,
+            employee=app.employee,
+            decision_label=decision_label,
+            decision_maker_name=maker_name,
+            leave_type_name=app.leave_type.name if app.leave_type else "Leave",
+            remarks=comments,
         )
         await db.commit()
         return app
@@ -587,5 +701,99 @@ async def allocate_leave_balances_for_all(
         await db.commit()
 
     return total_allocated, all_balances
+
+
+async def cancel_or_withdraw_application(
+    db: AsyncSession,
+    application_id: UUID,
+    employee: Employee,
+    user: User,
+    target_status: ApplicationStatus = ApplicationStatus.CANCELLED,
+) -> LeaveApplication:
+    """Atomically cancels or withdraws an unfinalized leave application and releases pending reservations."""
+    app_res = await db.execute(
+        for_update(
+            select(LeaveApplication)
+            .where(LeaveApplication.id == application_id)
+            .options(selectinload(LeaveApplication.leave_type)),
+            db,
+        )
+    )
+    app = app_res.scalar_one_or_none()
+    if not app or app.employee_id != employee.id:
+        raise HTTPException(status_code=404, detail="Application not found")
+
+    if app.status not in [ApplicationStatus.SUBMITTED, ApplicationStatus.SUPERVISOR_APPROVED]:
+        raise HTTPException(
+            status_code=400,
+            detail="Cannot cancel or withdraw application after final HR approval or already closed",
+        )
+
+    expected_status = app.status
+    claim_res = await db.execute(
+        update(LeaveApplication)
+        .where(LeaveApplication.id == app.id, LeaveApplication.status == expected_status)
+        .values(status=target_status)
+    )
+    if claim_res.rowcount == 0:
+        await db.rollback()
+        raise HTTPException(status_code=409, detail="Application state changed concurrently. Please refresh.")
+
+    if app.is_deferred_leave and app.deferred_ledger_id:
+        l_stmt = for_update(select(DeferredLeaveLedger).where(DeferredLeaveLedger.id == app.deferred_ledger_id), db)
+        ledger = (await db.execute(l_stmt)).scalar_one_or_none()
+        if ledger:
+            curr_pending = Decimal(str(ledger.pending_days or 0))
+            ledger.pending_days = max(Decimal("0.0"), curr_pending - Decimal(str(app.total_days)))
+    else:
+        target_year = app.start_date.year
+        bal_stmt = for_update(
+            select(LeaveBalance).where(
+                LeaveBalance.employee_id == employee.id,
+                LeaveBalance.leave_type_id == app.leave_type_id,
+                LeaveBalance.year == target_year,
+            ),
+            db,
+        )
+        balance = (await db.execute(bal_stmt)).scalar_one_or_none()
+        if balance:
+            curr_pending = Decimal(str(balance.pending_days or 0))
+            balance.pending_days = max(Decimal("0.0"), curr_pending - Decimal(str(app.total_days)))
+            verb = "withdrawn" if target_status == ApplicationStatus.WITHDRAWN else "cancelled"
+            db.add(
+                LeaveBalanceTransaction(
+                    balance_id=balance.id,
+                    transaction_type=TransactionType.REVERSAL,
+                    days=app.total_days,
+                    reason=f"Application {app.application_number} {verb} by employee",
+                    reference_id=app.id,
+                    performed_by=user.id,
+                )
+            )
+
+    app.status = target_status
+    from app.services.coverage_service import cancel_coverage_for_application
+    await cancel_coverage_for_application(db, app.id)
+    audit_action = "WITHDRAW_APPLICATION" if target_status == ApplicationStatus.WITHDRAWN else "CANCEL_APPLICATION"
+    await log_audit_event(
+        db,
+        user.id,
+        audit_action,
+        "LeaveApplication",
+        app.id,
+        {"application_number": app.application_number, "days_released": float(app.total_days)},
+    )
+    await db.commit()
+
+    from app.services.notification_service import notify_leave_cancelled
+    await notify_leave_cancelled(
+        db=db,
+        application=app,
+        employee=employee,
+        leave_type_name=app.leave_type.name if app.leave_type else "Leave",
+        action_label="Withdrawn" if target_status == ApplicationStatus.WITHDRAWN else "Cancelled",
+    )
+    await db.commit()
+    return app
 
 

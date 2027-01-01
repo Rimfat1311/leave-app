@@ -17,6 +17,7 @@ from app.models.models import (
     LeaveBalanceTransaction,
     LeaveDocument,
     Notification,
+    QuarterlyLeaveDeferralRequest,
     Team,
     User,
 )
@@ -219,6 +220,8 @@ async def toggle_employee_status(
         )
 
     user.is_active = not user.is_active
+    if not user.is_active:
+        user.token_version = int(user.token_version or 0) + 1
     await log_audit_event(
         db,
         admin.id,
@@ -306,6 +309,11 @@ async def delete_employee(
         update(LeaveApplication)
         .where(LeaveApplication.capacity_override_by == user_id)
         .values(capacity_override_by=None)
+    )
+    await db.execute(
+        update(QuarterlyLeaveDeferralRequest)
+        .where(QuarterlyLeaveDeferralRequest.reviewed_by == user_id)
+        .values(reviewed_by=None)
     )
 
     emp_app_ids = select(LeaveApplication.id).where(LeaveApplication.employee_id == emp_id)

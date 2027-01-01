@@ -1,4 +1,4 @@
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 import secrets
 from uuid import UUID
@@ -140,6 +140,17 @@ async def test_deferral_workflow_next_quarter_ledger_expiry_and_rbac():
     admin_email = f"def_adm_{uid}@hbm.com"
     pw = "Deferral#2026!"
 
+    target_year = date.today().year
+    next_year = target_year + 1
+    nov_1 = date(target_year, 11, 1)
+    q4_mon = nov_1 + timedelta(days=(7 - nov_1.weekday()) % 7)
+    q4_tue = q4_mon + timedelta(days=1)
+    q4_next_mon = q4_mon + timedelta(days=7)
+    q4_next_tue = q4_next_mon + timedelta(days=1)
+    jan_4 = date(next_year, 1, 4)
+    q1_mon = jan_4 + timedelta(days=(7 - jan_4.weekday()) % 7)
+    q1_tue = q1_mon + timedelta(days=1)
+
     async with AsyncSessionLocal() as db:
         await seed_reference_data(db)
         annual_lt = (await db.execute(select(LeaveType).where(LeaveType.code == "ANNUAL"))).scalar_one()
@@ -150,13 +161,13 @@ async def test_deferral_workflow_next_quarter_ledger_expiry_and_rbac():
         db.add_all([u_emp, u_peer, u_adm])
         await db.flush()
 
-        emp = Employee(user_id=u_emp.id, employee_code=f"DE1-{uid}", first_name="Def", last_name="Emp", hire_date=date(2026, 1, 1))
-        peer = Employee(user_id=u_peer.id, employee_code=f"DE2-{uid}", first_name="Def", last_name="Peer", hire_date=date(2026, 1, 1))
-        adm = Employee(user_id=u_adm.id, employee_code=f"DEA-{uid}", first_name="Def", last_name="Admin", hire_date=date(2026, 1, 1))
+        emp = Employee(user_id=u_emp.id, employee_code=f"DE1-{uid}", first_name="Def", last_name="Emp", hire_date=date(target_year, 1, 1))
+        peer = Employee(user_id=u_peer.id, employee_code=f"DE2-{uid}", first_name="Def", last_name="Peer", hire_date=date(target_year, 1, 1))
+        adm = Employee(user_id=u_adm.id, employee_code=f"DEA-{uid}", first_name="Def", last_name="Admin", hire_date=date(target_year, 1, 1))
         db.add_all([emp, peer, adm])
         await db.commit()
 
-        await allocate_leave_balances_for_employee(db, emp.id, 2026, u_adm.id)
+        await allocate_leave_balances_for_employee(db, emp.id, target_year, u_adm.id)
         user_ids = [u_emp.id, u_peer.id, u_adm.id]
         emp_id = emp.id
         annual_id = annual_lt.id
@@ -176,31 +187,31 @@ async def test_deferral_workflow_next_quarter_ledger_expiry_and_rbac():
                 "/api/v1/quarterly-leave/deferrals",
                 headers=emp_h,
                 data={
-                    "year": "2026",
+                    "year": str(target_year),
                     "quarter": "3",
                     "days_requested": "2",
                     "reason": "Critical ops",
                     "unavoidable_circumstances": "Peak launch coverage",
-                    "proposed_start_date": "2027-01-04",
-                    "proposed_end_date": "2027-01-05",
+                    "proposed_start_date": q1_mon.isoformat(),
+                    "proposed_end_date": q1_tue.isoformat(),
                     "declaration_accepted": "true",
                 },
             )
             assert bad_def.status_code == 400
 
-            # Submit valid Q3 deferral proposed for Q4 2026 with PDF evidence
+            # Submit valid Q3 deferral proposed for Q4 target_year with PDF evidence
             pdf_bytes = b"%PDF-1.4\n1 0 obj\n<<>>\nendobj\ntrailer\n<<>>\n%%EOF"
             ok_def = await client.post(
                 "/api/v1/quarterly-leave/deferrals",
                 headers=emp_h,
                 data={
-                    "year": "2026",
+                    "year": str(target_year),
                     "quarter": "3",
                     "days_requested": "2",
                     "reason": "Critical ops",
                     "unavoidable_circumstances": "Peak launch coverage required my presence.",
-                    "proposed_start_date": "2026-11-02",
-                    "proposed_end_date": "2026-11-03",
+                    "proposed_start_date": q4_mon.isoformat(),
+                    "proposed_end_date": q4_tue.isoformat(),
                     "declaration_accepted": "true",
                 },
                 files={"evidence": ("memo.pdf", pdf_bytes, "application/pdf")},
@@ -223,7 +234,7 @@ async def test_deferral_workflow_next_quarter_ledger_expiry_and_rbac():
             assert rev.status_code == 200
             assert rev.json()["status"] == "APPROVED"
 
-            status_res = await client.get("/api/v1/quarterly-leave/my-status?year=2026", headers=emp_h)
+            status_res = await client.get(f"/api/v1/quarterly-leave/my-status?year={target_year}", headers=emp_h)
             assert status_res.status_code == 200
             ledgers = status_res.json()["deferred_ledgers"]
             assert len(ledgers) == 1
@@ -231,14 +242,14 @@ async def test_deferral_workflow_next_quarter_ledger_expiry_and_rbac():
             assert ledgers[0]["valid_quarter"] == 4
             assert ledgers[0]["remaining_days"] == 2.0
 
-            # Applying deferred days outside Q4 2026 (e.g. Q1 2027) must fail
+            # Applying deferred days outside Q4 target_year (e.g. Q1 next_year) must fail
             out_of_qtr = await client.post(
                 "/api/v1/leave-applications",
                 headers=emp_h,
                 json={
                     "leave_type_id": str(annual_id),
-                    "start_date": "2027-01-04",
-                    "end_date": "2027-01-05",
+                    "start_date": q1_mon.isoformat(),
+                    "end_date": q1_tue.isoformat(),
                     "reason": "Wrong quarter",
                     "is_deferred_leave": True,
                     "deferred_ledger_id": ledger_id,
@@ -246,14 +257,14 @@ async def test_deferral_workflow_next_quarter_ledger_expiry_and_rbac():
             )
             assert out_of_qtr.status_code == 400
 
-            # Applying 2 deferred days in Q4 2026 succeeds and does NOT deduct ordinary LeaveBalance
+            # Applying 2 deferred days in Q4 target_year succeeds and does NOT deduct ordinary LeaveBalance
             in_qtr = await client.post(
                 "/api/v1/leave-applications",
                 headers=emp_h,
                 json={
                     "leave_type_id": str(annual_id),
-                    "start_date": "2026-11-02",
-                    "end_date": "2026-11-03",
+                    "start_date": q4_mon.isoformat(),
+                    "end_date": q4_tue.isoformat(),
                     "reason": "Using Q3 deferred leave",
                     "is_deferred_leave": True,
                     "deferred_ledger_id": ledger_id,
@@ -268,8 +279,8 @@ async def test_deferral_workflow_next_quarter_ledger_expiry_and_rbac():
                 headers=emp_h,
                 json={
                     "leave_type_id": str(annual_id),
-                    "start_date": "2026-11-09",
-                    "end_date": "2026-11-10",
+                    "start_date": q4_next_mon.isoformat(),
+                    "end_date": q4_next_tue.isoformat(),
                     "reason": "Duplicate use attempt",
                     "is_deferred_leave": True,
                     "deferred_ledger_id": ledger_id,
@@ -282,7 +293,7 @@ async def test_deferral_workflow_next_quarter_ledger_expiry_and_rbac():
             adm_user = (await db.execute(select(User).where(User.id == user_ids[2]).options(selectinload(User.employee)))).scalar_one()
             await process_approval_action(db, UUID(in_qtr.json()["id"]), adm_user, ApprovalStatus.APPROVED, "Stage 1 supervisor approval")
             await process_approval_action(db, UUID(in_qtr.json()["id"]), adm_user, ApprovalStatus.APPROVED, "Stage 2 admin final approval")
-            bal = (await db.execute(select(LeaveBalance).where(LeaveBalance.employee_id == emp_id, LeaveBalance.leave_type_id == annual_id, LeaveBalance.year == 2026))).scalar_one()
+            bal = (await db.execute(select(LeaveBalance).where(LeaveBalance.employee_id == emp_id, LeaveBalance.leave_type_id == annual_id, LeaveBalance.year == target_year))).scalar_one()
             assert float(bal.used_days) == 0.0
             assert float(bal.pending_days) == 0.0
 
@@ -292,10 +303,10 @@ async def test_deferral_workflow_next_quarter_ledger_expiry_and_rbac():
             # Expiry test on an unused active ledger
             ledger.status = DeferredLedgerStatus.ACTIVE
             ledger.used_days = Decimal("0.00")
-            ledger.expires_at = date(2026, 6, 30)
+            ledger.expires_at = date(target_year, 6, 30)
             await db.commit()
 
-            expired_count = await expire_unused_deferred_balances(db, as_of_date=date(2026, 7, 1))
+            expired_count = await expire_unused_deferred_balances(db, as_of_date=date(target_year, 7, 1))
             assert expired_count >= 1
             await db.commit()
             await db.refresh(ledger)

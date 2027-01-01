@@ -4,10 +4,14 @@ import type {
   AuditLog,
   CapacityCheckResult,
   CapacityForecastReport,
+  CoverageDashboardSummary,
+  CoverageStatus,
   Employee,
+  ExecutiveIntelligenceResponse,
   HolidaySyncStatus,
   LeaveApplication,
   LeaveBalance,
+  LeaveCoverageItem,
   LeaveType,
   LeaveUtilizationReport,
   NotificationItem,
@@ -135,6 +139,26 @@ export const authService = {
     });
     return res.data;
   },
+
+  async forgotPassword(email: string): Promise<{ message: string }> {
+    const res = await apiClient.post<{ message: string }>('/auth/forgot-password', { email });
+    return res.data;
+  },
+
+  async validateResetToken(token: string): Promise<{ valid: boolean; expires_at?: string | null }> {
+    const res = await apiClient.get<{ valid: boolean; expires_at?: string | null }>('/auth/reset-password/validate', {
+      params: { token },
+    });
+    return res.data;
+  },
+
+  async resetPassword(token: string, newPassword: string): Promise<{ message: string }> {
+    const res = await apiClient.post<{ message: string }>('/auth/reset-password', {
+      token,
+      new_password: newPassword,
+    });
+    return res.data;
+  },
 };
 
 export const leaveService = {
@@ -223,6 +247,11 @@ export const leaveService = {
 
   async cancelApplication(applicationId: string): Promise<{ message: string }> {
     const res = await apiClient.post(`/leave-applications/${applicationId}/cancel`);
+    return res.data;
+  },
+
+  async withdrawApplication(applicationId: string): Promise<{ message: string }> {
+    const res = await apiClient.post(`/leave-applications/${applicationId}/withdraw`);
     return res.data;
   },
 
@@ -523,5 +552,103 @@ export const quarterlyLeaveService = {
       params: daysBeforeEnd !== undefined ? { days_before_end: daysBeforeEnd } : undefined,
     });
     return res.data;
+  },
+};
+
+export const coverageService = {
+  async getDashboard(params?: {
+    team_id?: string;
+    employee_id?: string;
+    status?: CoverageStatus;
+    start_date?: string;
+    end_date?: string;
+  }): Promise<{ summary: CoverageDashboardSummary; items: LeaveCoverageItem[] }> {
+    const res = await apiClient.get('/coverage/dashboard', { params });
+    return res.data;
+  },
+
+  async getMyCoverage(): Promise<{
+    my_leaves: LeaveCoverageItem[];
+    my_relief_duties: LeaveCoverageItem[];
+  }> {
+    const res = await apiClient.get('/coverage/my');
+    return res.data;
+  },
+
+  async assignRelief(data: {
+    application_id: string;
+    relief_officer_id: string;
+    override_unavailability?: boolean;
+    assignment_remarks?: string;
+  }): Promise<LeaveCoverageItem> {
+    const res = await apiClient.post('/coverage/assign', data);
+    return res.data;
+  },
+
+  async respond(
+    coverageId: string,
+    status: CoverageStatus,
+    remarks?: string
+  ): Promise<LeaveCoverageItem> {
+    const res = await apiClient.post(`/coverage/${coverageId}/respond`, {
+      status,
+      remarks: remarks || null,
+    });
+    return res.data;
+  },
+
+  async addChecklistItem(
+    coverageId: string,
+    data: { title: string; category?: string; notes?: string }
+  ) {
+    const res = await apiClient.post(`/coverage/${coverageId}/checklist`, data);
+    return res.data;
+  },
+
+  async toggleChecklistItem(itemId: string, is_completed: boolean, notes?: string) {
+    const res = await apiClient.patch(`/coverage/checklist/${itemId}`, {
+      is_completed,
+      notes,
+    });
+    return res.data;
+  },
+};
+
+export const reportsService = {
+  async getExecutiveIntelligence(params?: {
+    team_id?: string;
+    start_date?: string;
+    end_date?: string;
+    year?: number;
+  }): Promise<ExecutiveIntelligenceResponse> {
+    const res = await apiClient.get('/reports/executive-intelligence', { params });
+    return res.data;
+  },
+
+  async exportReport(
+    reportType:
+      | 'applications'
+      | 'balances'
+      | 'utilization'
+      | 'quarterly'
+      | 'capacity'
+      | 'coverage'
+      | 'approvals'
+      | 'audit-logs',
+    format: 'csv' | 'pdf',
+    params?: { team_id?: string; start_date?: string; end_date?: string; year?: number; quarter?: number }
+  ): Promise<void> {
+    const res = await apiClient.get(`/reports/export/${reportType}`, {
+      params: { format, ...params },
+      responseType: 'blob',
+    });
+    const url = window.URL.createObjectURL(new Blob([res.data]));
+    const link = document.createElement('a');
+    link.href = url;
+    link.setAttribute('download', `hbm_${reportType}_report.${format}`);
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    window.URL.revokeObjectURL(url);
   },
 };

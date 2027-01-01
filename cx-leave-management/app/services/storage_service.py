@@ -1,10 +1,13 @@
 import asyncio
+import logging
 import os
 from pathlib import Path
 import re
 import uuid
 from fastapi import HTTPException, UploadFile
 from app.core.config import settings
+
+logger = logging.getLogger("storage_service")
 
 ALLOWED_UPLOAD_EXTENSIONS = {".pdf", ".png", ".jpg", ".jpeg", ".doc", ".docx"}
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024  # 10 MB
@@ -127,7 +130,11 @@ async def save_document_bytes(
             raise HTTPException(status_code=503, detail="Object storage credentials are not configured.")
         prefix = (settings.S3_KEY_PREFIX or "leave-documents").strip("/")
         storage_key = f"{prefix}/{stored_filename}" if prefix else stored_filename
-        await asyncio.to_thread(_s3_put_sync, storage_key, content, mime_type)
+        try:
+            await asyncio.to_thread(_s3_put_sync, storage_key, content, mime_type)
+        except Exception as exc:
+            logger.warning("Object storage upload failed cleanly: %s", type(exc).__name__)
+            raise HTTPException(status_code=503, detail="Document storage service temporarily unavailable.")
         return stored_filename, "s3", storage_key, storage_key
 
     target_path = _safe_local_path(stored_filename)

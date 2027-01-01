@@ -10,8 +10,9 @@ import {
   ShieldAlert,
   UploadCloud,
 } from 'lucide-react';
+import { LeaveDateRangePicker, getNextWorkingDay } from '../components/LeaveDateRangePicker';
 import { leaveService, quarterlyLeaveService } from '../services/api';
-import type { CapacityCheckResult, DeferredLedgerResponse, LeaveBalance, LeaveType } from '../types';
+import type { CapacityCheckResult, DeferredLedgerResponse, LeaveBalance, LeaveType, PublicHoliday } from '../types';
 
 interface ApplyLeaveViewProps {
   onSuccess: () => void;
@@ -20,6 +21,7 @@ interface ApplyLeaveViewProps {
 export const ApplyLeaveView: React.FC<ApplyLeaveViewProps> = ({ onSuccess }) => {
   const [leaveTypes, setLeaveTypes] = useState<LeaveType[]>([]);
   const [balances, setBalances] = useState<LeaveBalance[]>([]);
+  const [publicHolidays, setPublicHolidays] = useState<PublicHoliday[]>([]);
   const [deferredLedgers, setDeferredLedgers] = useState<DeferredLedgerResponse[]>([]);
   const [selectedLedgerId, setSelectedLedgerId] = useState<string>('');
   const [selectedTypeId, setSelectedTypeId] = useState<string>('');
@@ -43,10 +45,11 @@ export const ApplyLeaveView: React.FC<ApplyLeaveViewProps> = ({ onSuccess }) => 
     setLoadingCategories(true);
     setCategoriesError(null);
     try {
-      const [typesResult, balsResult, qtrResult] = await Promise.allSettled([
+      const [typesResult, balsResult, qtrResult, holidayResult] = await Promise.allSettled([
         leaveService.getLeaveTypes(),
         leaveService.getMyBalances(new Date().getFullYear()),
         quarterlyLeaveService.getMyStatus(),
+        leaveService.getPublicHolidays(new Date().getFullYear()),
       ]);
 
       if (typesResult.status === 'fulfilled') {
@@ -70,6 +73,10 @@ export const ApplyLeaveView: React.FC<ApplyLeaveViewProps> = ({ onSuccess }) => 
           (l: DeferredLedgerResponse) => l.status === 'ACTIVE' && l.remaining_days > 0
         );
         setDeferredLedgers(activeLedgers);
+      }
+
+      if (holidayResult.status === 'fulfilled') {
+        setPublicHolidays(holidayResult.value);
       }
     } finally {
       setLoadingCategories(false);
@@ -339,60 +346,85 @@ export const ApplyLeaveView: React.FC<ApplyLeaveViewProps> = ({ onSuccess }) => 
               )}
             </div>
 
-            {/* Date Range Selection */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1.5">
-                  Start Date *
-                </label>
-                <div className="relative">
-                  <input
-                    type="date"
-                    required
-                    value={startDate}
-                    onChange={(e) => setStartDate(e.target.value)}
-                    className="block w-full rounded-xl border border-slate-200 bg-slate-50/50 py-2.5 px-3.5 text-sm text-slate-900 focus:border-red-600 focus:bg-white focus:outline-none focus:ring-1 focus:ring-red-600 transition"
-                  />
-                </div>
-              </div>
+            {/* Interactive Date Range Selection */}
+            <LeaveDateRangePicker
+              startDate={startDate}
+              endDate={endDate}
+              holidays={publicHolidays}
+              onChangeRange={(s, e) => {
+                setStartDate(s);
+                setEndDate(e);
+              }}
+            />
 
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1.5">
-                  End Date *
-                </label>
-                <div className="relative">
-                  <input
-                    type="date"
-                    required
-                    value={endDate}
-                    onChange={(e) => setEndDate(e.target.value)}
-                    className="block w-full rounded-xl border border-slate-200 bg-slate-50/50 py-2.5 px-3.5 text-sm text-slate-900 focus:border-red-600 focus:bg-white focus:outline-none focus:ring-1 focus:ring-red-600 transition"
-                  />
-                </div>
-              </div>
-            </div>
+            {/* Calculated Working Days, Return-to-Work & Balance Impact */}
+            {startDate && endDate && (() => {
+              const holidaySet = new Set(publicHolidays.map((h) => h.holiday_date));
+              const [ey, em, ed] = endDate.split('-').map(Number);
+              const returnDate = ey && em && ed ? getNextWorkingDay(new Date(ey, em - 1, ed), holidaySet) : null;
+              const returnLabel = returnDate
+                ? returnDate.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' })
+                : null;
+              const activeLedger = deferredLedgers.find((l) => l.id === selectedLedgerId);
+              const availableDays = activeLedger ? activeLedger.remaining_days : selectedBalance?.remaining_days;
+              const projectedRemaining =
+                availableDays !== undefined && calculatedDays !== null ? availableDays - calculatedDays : null;
+              const isInsufficient = projectedRemaining !== null && projectedRemaining < 0;
 
-            {/* Calculated Working Days Notification Pill */}
-            {startDate && endDate && (
-              <div className="flex items-center gap-3 rounded-xl border border-blue-200 bg-blue-50/70 p-3.5 text-xs text-blue-900">
-                <Calendar className="h-4 w-4 shrink-0 text-blue-600" />
-                <span>
-                  {calculating ? (
-                    'Calculating business days (excluding weekends & public holidays)...'
-                  ) : calculatedDays !== null ? (
-                    <>
-                      Duration:{' '}
-                      <strong className="text-blue-900 font-bold text-sm">
-                        {calculatedDays} working {calculatedDays === 1 ? 'day' : 'days'}
-                      </strong>{' '}
-                      (weekends and recorded public holidays are automatically excluded)
-                    </>
-                  ) : (
-                    'Unable to calculate days.'
+              return (
+                <div className={`rounded-2xl border p-4 text-xs space-y-2 ${
+                  isInsufficient
+                    ? 'border-red-200 bg-red-50/70 text-red-900'
+                    : 'border-blue-200 bg-blue-50/70 text-blue-900'
+                }`}>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2.5">
+                      <Calendar className={`h-4 w-4 shrink-0 ${isInsufficient ? 'text-red-600' : 'text-blue-600'}`} />
+                      <span>
+                        {calculating ? (
+                          'Calculating business days (excluding weekends & public holidays)...'
+                        ) : calculatedDays !== null ? (
+                          <>
+                            Duration:{' '}
+                            <strong className="font-bold text-sm">
+                              {calculatedDays} working {calculatedDays === 1 ? 'day' : 'days'}
+                            </strong>{' '}
+                            (weekends &amp; holidays excluded)
+                          </>
+                        ) : (
+                          'Unable to calculate days.'
+                        )}
+                      </span>
+                    </div>
+
+                    {!calculating && returnLabel && (
+                      <span className="inline-flex items-center gap-1 rounded-full bg-white/80 px-2.5 py-1 text-[11px] font-semibold text-slate-700 border border-slate-200/80">
+                        Return to work: {returnLabel}
+                      </span>
+                    )}
+                  </div>
+
+                  {!calculating && projectedRemaining !== null && (
+                    <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-blue-200/50 text-[11px]">
+                      <span className="font-semibold">
+                        {activeLedger ? 'Deferred Balance' : `${selectedType?.name || 'Leave'} Balance`}:
+                      </span>
+                      <span>
+                        {availableDays} days →{' '}
+                        <strong className={isInsufficient ? 'text-red-700' : 'text-emerald-700'}>
+                          {projectedRemaining} days remaining
+                        </strong>
+                      </span>
+                      {isInsufficient && (
+                        <span className="font-semibold text-red-700">
+                          (Insufficient balance for this request)
+                        </span>
+                      )}
+                    </div>
                   )}
-                </span>
-              </div>
-            )}
+                </div>
+              );
+            })()}
 
             {/* Team Capacity Notice Banner */}
             {capacityNotice && capacityNotice.has_conflict && (
